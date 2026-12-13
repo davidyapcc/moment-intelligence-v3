@@ -179,6 +179,18 @@ Limits: no values per tier limit, no variations limit, no price-ratio limit.
 
 - `A-0047-ES-AU-MQ-T-K7-5D/60D-1GB`: China Data Plan 1GB, 5 Days costs MYR 8.76, more than 7 Days at MYR 8.40
 
+## Pricing
+
+A variation sells at its override price, or else at `netPriceUsd × markup × USD→MYR rate`, rounded to 2 decimal places half-up in decimal arithmetic and never stored ([ADR 0011](docs/adr/0011-price-changes.md)). `PricingService.priceFor(variationId)` and `pricesForListing(listingId)` in `apps/api/src/pricing/` return `{ priceMyr, source }`.
+
+| Admin route | Body | Effect |
+|---|---|---|
+| `PUT /admin/variations/:id/override` | `{ "priceMyr": "19.90" }` | Sets the price of that variation, on its channel only |
+| `DELETE /admin/variations/:id/override` | | Back to the default price |
+| `PUT /admin/pricing-config` | `{ "markup": "1.5", "fxRateUsdMyr": "4" }` | Changes every default price; lists the listings it flagged |
+
+Decimals are sent as strings. A price change that would take a Shopee listing past 7× is refused (422) with the range that would pass; a listing already past it accepts changes that narrow the gap, so it can be repaired. A markup, rate or catalogue cost change is always saved, and a Shopee listing it pushes past 7× gets a `flaggedReason`. A change that moves a price queues one `listing-prices-changed` outbox message per affected Shopee or Lazada listing, unless one is already pending; saving what is already there queues nothing.
+
 ## Async work
 
 Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). The BullMQ connection, the relay loop and the `OutboxMessage` table exist; the relay starts moving rows, and job types appear, with the first slice that writes them (DAV-10).
