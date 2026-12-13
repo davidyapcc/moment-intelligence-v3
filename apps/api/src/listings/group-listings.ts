@@ -46,8 +46,6 @@ export interface FlaggedProduct {
 
 export interface ListingGrouping {
   listings: GroupedListing[];
-  /** Listed like the rest, but worth an admin's look (e.g. never the better deal). */
-  flagged: FlaggedProduct[];
 }
 
 export const TIER_NAMES = ['Data', 'Days'] as const;
@@ -62,7 +60,9 @@ const DESTINATIONS: Readonly<Record<string, string>> = {
 };
 const TYPE_NAMES: Readonly<Record<ProviderProductType, string>> = { DAY_PASS: 'Day Pass', DATA_PLAN: 'Data Plan' };
 
-// shortcut: a minimal copy of the default price formula for the 7× check; DAV-9 owns pricing, switch to its function then.
+// shortcut: a minimal copy of the default price formula for the 7× check, in floating point: exact only while markup × rate
+// is a whole number (the seeded 1.5 × 4), otherwise a cent off ADR 0011's half-up rounding at times. Do not reuse it for
+// stored or pushed prices; DAV-9 owns pricing, switch to its function then.
 export const defaultPriceMyr = (netPriceUsd: string, { markup, fxRateUsdMyr }: Pricing): number =>
   Math.round(Math.round(Number(netPriceUsd) * 100) * markup * fxRateUsdMyr) / 100;
 
@@ -215,8 +215,11 @@ function cutGrid(grid: Grid, fits: (block: Block) => boolean): Block[] {
   return (daysOnly && daysOnly.count === any.count ? daysOnly : any).blocks;
 }
 
-/** Products a longer plan with the same data beats on price (e.g. China 1GB data plan, 5 days, costs more than 7 days). */
-function flagProducts(products: readonly GroupableProduct[], pricing: Pricing): FlaggedProduct[] {
+/**
+ * Products a longer plan with the same data beats on price (e.g. China 1GB data plan, 5 days, costs more than 7 days).
+ * They are listed like the rest but worth an admin's look. Channel limits play no part, so this runs once, not per channel.
+ */
+export function flagProducts(products: readonly GroupableProduct[], pricing: Pricing): FlaggedProduct[] {
   const price = (p: GroupableProduct): number => defaultPriceMyr(p.netPriceUsd, pricing);
   return products
     .flatMap((p) => {
@@ -241,5 +244,5 @@ export function groupListings(products: readonly GroupableProduct[], limits: Lis
     };
     return cutGrid(grid, fits).map((block) => toListing(grid, block, pricing));
   });
-  return { listings, flagged: flagProducts(products, pricing) };
+  return { listings };
 }

@@ -1,5 +1,5 @@
 import { checkListing, LISTING_LIMITS, type ListingLimits } from './listing-limits.js';
-import { groupListings, type GroupableProduct, type GroupedListing, type ListingGrouping } from './group-listings.js';
+import { flagProducts, groupListings, type GroupableProduct, type GroupedListing, type ListingGrouping } from './group-listings.js';
 
 // Small hand-made grids. The full catalogue is covered in group-listings.catalogue.spec.ts.
 
@@ -104,8 +104,9 @@ describe('groupListings on small grids', () => {
   });
 
   it('flags a product that a longer plan with the same data beats on price, and still lists it', () => {
-    const grouping = groupListings([dataPlan(1, 5, 2.19), dataPlan(1, 7, 2.1)], LISTING_LIMITS.WEBSITE, PRICING);
-    expect(grouping.flagged).toEqual([{ productCode: 'SG-1GB-5D', reason: 'Singapore Data Plan 1GB, 5 Days costs MYR 13.14, more than 7 Days at MYR 12.60' }]);
+    const products = [dataPlan(1, 5, 2.19), dataPlan(1, 7, 2.1)];
+    const grouping = groupListings(products, LISTING_LIMITS.WEBSITE, PRICING);
+    expect(flagProducts(products, PRICING)).toEqual([{ productCode: 'SG-1GB-5D', reason: 'Singapore Data Plan 1GB, 5 Days costs MYR 13.14, more than 7 Days at MYR 12.60' }]);
     expect(sizes(grouping)).toEqual([2]);
   });
 

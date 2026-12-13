@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { CATALOGUE_FILE } from '../catalogue/import-catalogue.js';
 import { normaliseCatalogue } from '../catalogue/normalise-catalogue.js';
 import { CHANNELS, checkListing, LISTING_LIMITS } from './listing-limits.js';
-import { groupListings, type GroupableProduct } from './group-listings.js';
+import { flagProducts, groupListings, type GroupableProduct } from './group-listings.js';
 
 // The rule over the full 570-product provider catalogue, at the seeded pricing (markup 1.5, 4.00 MYR per USD).
 
@@ -80,7 +80,7 @@ describe('groupListings over the full catalogue', () => {
   });
 
   it('flags only the China 1GB data plan for 5 days, which costs more than 7 days', () => {
-    const [flagged, ...rest] = groupings.SHOPEE!.flagged;
+    const [flagged, ...rest] = flagProducts(products, PRICING);
     expect(rest).toEqual([]);
     expect(byCode.get(flagged!.productCode)).toMatchObject({ countryGroup: 'CN', type: 'DATA_PLAN', dataTotalMb: 1024, days: 5 });
     expect(flagged!.reason).toBe('China Data Plan 1GB, 5 Days costs MYR 8.76, more than 7 Days at MYR 8.40');

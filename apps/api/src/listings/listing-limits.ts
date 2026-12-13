@@ -86,7 +86,9 @@ export function checkListing(listing: ListingShape, pricesMyr: readonly number[]
     // Whole cents, so a price exactly at the limit is not rejected by float error.
     const cents = pricesMyr.map(toCents);
     const [lowest, highest] = [Math.min(...cents), Math.max(...cents)];
-    if (highest > lowest * limits.maxPriceRatio) {
+    // Every comparison with NaN is false, so a bad price would otherwise pass.
+    if (cents.some(Number.isNaN)) problems.push('a price is not a number');
+    else if (highest > lowest * limits.maxPriceRatio) {
       problems.push(`highest price ${highest / 100} is more than ${limits.maxPriceRatio}× the lowest ${lowest / 100}`);
     }
   }

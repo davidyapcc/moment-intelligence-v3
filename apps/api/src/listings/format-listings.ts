@@ -1,5 +1,5 @@
 import type { Channel } from '../generated/prisma/enums.js';
-import type { GroupedListing, ListingGrouping } from './group-listings.js';
+import type { FlaggedProduct, GroupedListing, ListingGrouping } from './group-listings.js';
 import type { ListingLimits } from './listing-limits.js';
 
 /** Markdown for the README: one table per channel, then the flagged products. */
@@ -27,7 +27,7 @@ export function formatChannelListings(channel: Channel, { listings }: ListingGro
   ].join('\n');
 }
 
-export function formatFlagged({ flagged }: ListingGrouping): string {
+export function formatFlagged(flagged: readonly FlaggedProduct[]): string {
   if (flagged.length === 0) return '### Flagged products\n\nNone.';
   return ['### Flagged products (listed on every channel; an admin should reprice)', '', ...flagged.map((f) => `- \`${f.productCode}\`: ${f.reason}`)].join('\n');
 }

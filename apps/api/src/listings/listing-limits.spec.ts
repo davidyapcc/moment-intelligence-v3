@@ -18,6 +18,10 @@ describe('checkListing', () => {
     ]);
   });
 
+  it('rejects a price that is not a number on Shopee', () => {
+    expect(checkListing(twoByTwo, [Number.NaN, 100], LISTING_LIMITS.SHOPEE)).toEqual(['a price is not a number']);
+  });
+
   it('ignores the price ratio on Lazada and the website', () => {
     expect(checkListing(twoByTwo, [1, 100], LISTING_LIMITS.LAZADA)).toEqual([]);
     expect(checkListing(twoByTwo, [1, 100], LISTING_LIMITS.WEBSITE)).toEqual([]);
