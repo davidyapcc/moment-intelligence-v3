@@ -11,11 +11,16 @@ export const envSchema = z.object({
   PROVIDER_WEBHOOK_SECRET: z.string().min(1),
   // stub: the in-memory provider for local runs, since the provider has no sandbox.
   PROVIDER_MODE: z.enum(['http', 'stub']).default('http'),
-  // http: the real Lazada client (DAV-18); Shopee stays the stub until DAV-17.
-  // shortcut: defaults to stub until both real clients exist; then make http the default.
+  // stub: in-memory Shopee and Lazada. http: the real Shopee and Lazada clients.
+  // shortcut: defaults to stub while no live shop exists; make http the default once one does.
   CHANNEL_MODE: z.enum(['stub', 'http']).default('stub'),
   SHOPEE_PARTNER_ID: z.string().min(1),
   SHOPEE_PARTNER_KEY: z.string().min(1),
+  // Needed only with CHANNEL_MODE=http; the Shopee client refuses to start without them.
+  SHOPEE_BASE_URL: z.url().optional(),
+  SHOPEE_SHOP_ID: z.string().regex(/^\d+$/).optional(),
+  // The push callback URL exactly as registered with Shopee: pushes are signed over it (ADR 0007).
+  SHOPEE_PUSH_CALLBACK_URL: z.url().optional(),
   LAZADA_APP_KEY: z.string().min(1),
   LAZADA_APP_SECRET: z.string().min(1),
   // The seller whose ChannelCredential the Lazada client uses; required when CHANNEL_MODE=http.
