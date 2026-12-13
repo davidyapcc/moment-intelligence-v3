@@ -21,6 +21,8 @@ export class ShopeeError extends Error {
     readonly retryable: boolean,
     /** Shopee's `error` string, e.g. "error_param", when it sent one. */
     readonly code?: string,
+    /** A Shopee item this failed call left created but unfinished: store it and publish again with it. */
+    readonly externalItemId?: string,
   ) {
     super(message);
     this.name = 'ShopeeError';

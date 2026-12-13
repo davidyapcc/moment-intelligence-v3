@@ -56,15 +56,17 @@ export class ShopeeListingPublisher implements ListingPublisher {
     }
 
     const itemId = await this.addItem(listing);
-    // Once the item exists, any failure is permanent and names it: a retry with externalItemId
-    // still null would create a second item, while publishing with this id finishes this one.
+    // Once the item exists, any failure is permanent and carries its id: a retry with externalItemId
+    // still null would create a second item, while storing this id and publishing again finishes it.
     try {
       await sleep(this.itemSettleMs);
       await this.initTiers(itemId, listing, tiers);
       return await this.published(itemId, listing);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new ShopeeError(`Shopee item ${itemId} was created but not finished; publish again with externalItemId ${itemId}. ${reason}`, false);
+      const code = error instanceof ShopeeError ? error.code : undefined;
+      const message = `Shopee item ${itemId} was created but not finished; store externalItemId ${itemId} and publish again. ${reason}`;
+      throw new ShopeeError(message, false, code, String(itemId));
     }
   }
 
@@ -166,12 +168,7 @@ export class ShopeeListingPublisher implements ListingPublisher {
       },
     });
 
-    const keptSkus = new Set(kept.map((model) => model.model_sku));
-    const added = [...wanted.values()].filter(({ variation }) => !keptSkus.has(variation.sellerSku));
-    if (added.length > 0) {
-      const modelList = added.map(({ variation, tierIndex }) => this.newModel(variation.sellerSku, variation.priceMyr, tierIndex));
-      await this.client.shopCall(PATHS.addModel, { method: 'POST', body: { item_id: itemId, model_list: modelList } });
-    }
+    // Kept prices first: with them final, adding new models never meets a stale price past 7x.
     await this.updatePrices(
       String(itemId),
       kept.map((model) => {
@@ -179,6 +176,12 @@ export class ShopeeListingPublisher implements ListingPublisher {
         return { externalSkuId: String(model.model_id), sellerSku: variation.sellerSku, priceMyr: variation.priceMyr };
       }),
     );
+    const keptSkus = new Set(kept.map((model) => model.model_sku));
+    const added = [...wanted.values()].filter(({ variation }) => !keptSkus.has(variation.sellerSku));
+    if (added.length > 0) {
+      const modelList = added.map(({ variation, tierIndex }) => this.newModel(variation.sellerSku, variation.priceMyr, tierIndex));
+      await this.client.shopCall(PATHS.addModel, { method: 'POST', body: { item_id: itemId, model_list: modelList } });
+    }
   }
 
   private newModel(sellerSku: string, priceMyr: string, tierIndex: number[]): object {

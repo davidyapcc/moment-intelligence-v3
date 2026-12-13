@@ -232,6 +232,7 @@ describe('Shopee over HTTP', () => {
         { sellerSku: 'JP-1GB-1D', externalSkuId: null, tierValues: ['1GB/Day', '1 Day'], priceMyr: '10.00' },
         { sellerSku: 'JP-1GB-3D', externalSkuId: null, tierValues: ['1GB/Day', '3 Days'], priceMyr: '25.50' },
         { sellerSku: 'JP-2GB-1D', externalSkuId: null, tierValues: ['2GB/Day', '1 Day'], priceMyr: '15.00' },
+        { sellerSku: 'JP-2GB-3D', externalSkuId: null, tierValues: ['2GB/Day', '3 Days'], priceMyr: '30.00' },
       ],
     };
     const modelList = (models: [number, string, number[]][], tiers = 2): Reply =>
@@ -248,6 +249,7 @@ describe('Shopee over HTTP', () => {
         [11, 'JP-1GB-1D', [0, 0]],
         [12, 'JP-1GB-3D', [0, 1]],
         [13, 'JP-2GB-1D', [1, 0]],
+        [14, 'JP-2GB-3D', [1, 1]],
       ]);
       reply('/api/v2/product/get_model_list', models, models);
 
@@ -260,6 +262,7 @@ describe('Shopee over HTTP', () => {
           { sellerSku: 'JP-1GB-1D', externalSkuId: '11' },
           { sellerSku: 'JP-1GB-3D', externalSkuId: '12' },
           { sellerSku: 'JP-2GB-1D', externalSkuId: '13' },
+          { sellerSku: 'JP-2GB-3D', externalSkuId: '14' },
         ],
       });
       const [upload] = callsTo('/api/v2/media_space/upload_image');
@@ -289,6 +292,7 @@ describe('Shopee over HTTP', () => {
           { tier_index: [0, 0], original_price: 10, model_sku: 'JP-1GB-1D', seller_stock: [{ stock: 999 }] },
           { tier_index: [0, 1], original_price: 25.5, model_sku: 'JP-1GB-3D', seller_stock: [{ stock: 999 }] },
           { tier_index: [1, 0], original_price: 15, model_sku: 'JP-2GB-1D', seller_stock: [{ stock: 999 }] },
+          { tier_index: [1, 1], original_price: 30, model_sku: 'JP-2GB-3D', seller_stock: [{ stock: 999 }] },
         ],
       });
       expect(callsTo('/api/v2/product/get_model_list')[0].query.get('item_id')).toBe('800');
@@ -297,7 +301,7 @@ describe('Shopee over HTTP', () => {
     it('refuses a listing over Shopee\'s limits before calling the API', async () => {
       const tooWide = { ...draft, variations: [draft.variations[0], { ...draft.variations[1], priceMyr: '70.01' }] };
 
-      await expect(adapters.listings.publish(tooWide)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/7x/) });
+      await expect(adapters.listings.publish(tooWide)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/7×/) });
       expect(calls).toEqual([]);
     });
 
@@ -312,7 +316,9 @@ describe('Shopee over HTTP', () => {
 
       await expect(adapters.listings.publish(draft)).rejects.toMatchObject({
         retryable: false,
-        message: expect.stringMatching(/item 800 was created but not finished; publish again with externalItemId 800/),
+        code: 'error_rate_limit',
+        externalItemId: '800',
+        message: expect.stringMatching(/item 800 was created but not finished; store externalItemId 800/),
       });
     });
 
@@ -324,13 +330,14 @@ describe('Shopee over HTTP', () => {
           [11, 'JP-1GB-1D', [0, 0]],
           [12, 'JP-1GB-3D', [0, 1]],
           [13, 'JP-2GB-1D', [1, 0]],
+          [14, 'JP-2GB-3D', [1, 1]],
         ]),
       );
       reply('/api/v2/product/init_tier_variation', ok({}));
 
       const published = await adapters.listings.publish({ ...draft, externalItemId: '800' });
 
-      expect(published.skus.map((sku) => sku.externalSkuId)).toEqual(['11', '12', '13']);
+      expect(published.skus.map((sku) => sku.externalSkuId)).toEqual(['11', '12', '13', '14']);
       expect(bodyOf('/api/v2/product/init_tier_variation')).toMatchObject({ item_id: 800, model: expect.any(Array) });
       expect(callsTo('/api/v2/product/add_item')).toEqual([]);
       expect(callsTo('/api/v2/product/update_tier_variation')).toEqual([]);
@@ -348,6 +355,7 @@ describe('Shopee over HTTP', () => {
           [11, 'JP-1GB-1D', [0, 0]],
           [12, 'JP-1GB-3D', [0, 1]],
           [15, 'JP-2GB-1D', [1, 0]],
+          [16, 'JP-2GB-3D', [1, 1]],
         ]),
       );
       reply('/api/v2/product/delete_model', ok());
@@ -357,8 +365,16 @@ describe('Shopee over HTTP', () => {
 
       const published = await adapters.listings.publish({ ...draft, externalItemId: '800' });
 
-      expect(published.skus.map((sku) => sku.externalSkuId)).toEqual(['11', '12', '15']);
-      expect(callsTo('/api/v2/product/add_item')).toEqual([]);
+      expect(published.skus.map((sku) => sku.externalSkuId)).toEqual(['11', '12', '15', '16']);
+      expect(calls.map((call) => call.path.replace('/api/v2/product/', ''))).toEqual([
+        'get_model_list',
+        'delete_model',
+        'update_tier_variation',
+        // Kept prices before new models, so no step meets a stale price past 7x.
+        'update_price',
+        'add_model',
+        'get_model_list',
+      ]);
       expect(bodyOf('/api/v2/product/delete_model')).toEqual({ item_id: 800, model_id: 14 });
       expect(bodyOf('/api/v2/product/update_tier_variation')).toMatchObject({
         item_id: 800,
@@ -369,7 +385,10 @@ describe('Shopee over HTTP', () => {
       });
       expect(bodyOf('/api/v2/product/add_model')).toEqual({
         item_id: 800,
-        model_list: [{ tier_index: [1, 0], original_price: 15, model_sku: 'JP-2GB-1D', seller_stock: [{ stock: 999 }] }],
+        model_list: [
+          { tier_index: [1, 0], original_price: 15, model_sku: 'JP-2GB-1D', seller_stock: [{ stock: 999 }] },
+          { tier_index: [1, 1], original_price: 30, model_sku: 'JP-2GB-3D', seller_stock: [{ stock: 999 }] },
+        ],
       });
       expect(bodyOf('/api/v2/product/update_price')).toEqual({
         item_id: 800,
@@ -655,8 +674,13 @@ describe('shopeeAdapters', () => {
     expect(registry.LAZADA?.orders).toBeInstanceOf(StubChannel);
   });
 
-  it('refuses to start without the http-mode settings', () => {
+  it('refuses to start without the http-mode settings or with a placeholder partner id', () => {
     const env = { SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'k', SHOPEE_BASE_URL: 'https://x.test' };
+    const complete = { ...env, SHOPEE_SHOP_ID: '2', SHOPEE_PUSH_CALLBACK_URL: 'https://api.example.com/webhooks/shopee' };
     expect(() => shopeeAdapters(env, {} as PrismaClient, LISTING_DEFAULTS.SHOPEE)).toThrow(/SHOPEE_SHOP_ID/);
+    expect(() => shopeeAdapters({ ...complete, SHOPEE_PARTNER_ID: 'replace-me' }, {} as PrismaClient, LISTING_DEFAULTS.SHOPEE)).toThrow(
+      /SHOPEE_PARTNER_ID to be the numeric partner id/,
+    );
+    expect(() => shopeeAdapters(complete, {} as PrismaClient, LISTING_DEFAULTS.SHOPEE)).not.toThrow();
   });
 });

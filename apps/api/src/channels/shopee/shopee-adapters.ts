@@ -17,6 +17,8 @@ export function shopeeAdapters(env: ShopeeEnv, prisma: PrismaClient, defaults: S
   if (!baseUrl || !shopId || !callbackUrl) {
     throw new Error('CHANNEL_MODE=http needs SHOPEE_BASE_URL, SHOPEE_SHOP_ID and SHOPEE_PUSH_CALLBACK_URL');
   }
+  // Shopee takes partner_id as an integer; "replace-me" would go out as null and fail obscurely.
+  if (!/^\d+$/.test(env.SHOPEE_PARTNER_ID)) throw new Error('CHANNEL_MODE=http needs SHOPEE_PARTNER_ID to be the numeric partner id');
   const client = new ShopeeClient(
     { baseUrl, shopId, partnerId: env.SHOPEE_PARTNER_ID, partnerKey: env.SHOPEE_PARTNER_KEY },
     prisma,
