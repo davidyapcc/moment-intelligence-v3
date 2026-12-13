@@ -30,7 +30,12 @@ export interface NormalisedCatalogue {
 }
 
 const MB_PER_GB = 1024;
-const AMOUNT = /^(\d+)(MB|GB)$/;
+// Bounds keep every row inside the column limits (Int MB, Decimal(12,2)), so a bad row is rejected here
+// instead of failing the whole import transaction in the database.
+const MAX_AMOUNT = 999_999;
+const MAX_USAGE_DAYS = 365;
+const MAX_NET_PRICE_USD = 9_999_999_999.99;
+const AMOUNT = /^([1-9]\d{0,5})(MB|GB)$/;
 /**
  * The unlimited rule: a day pass is unlimited when it has no highSpeed (per-day cap) and its ruleDesc
  * starts with "Unlimited" (the provider sends "Unlimited data every day"). A day pass with no cap and
@@ -50,11 +55,12 @@ const productInfoSchema = z.object({
   netPrice: z
     .number()
     .nonnegative()
+    .max(MAX_NET_PRICE_USD)
     .refine((price) => Number(price.toFixed(2)) === price, 'more than 2 decimal places'),
-  usagePeriod: z.number().int().positive(),
-  dataTotal: z.number().int().positive().optional(),
+  usagePeriod: z.number().int().positive().max(MAX_USAGE_DAYS),
+  dataTotal: z.number().int().positive().max(MAX_AMOUNT).optional(),
   dataUnit: z.enum(['MB', 'GB']).optional(),
-  highSpeed: z.string().regex(AMOUNT, 'expected an amount like 1GB or 500MB').optional(),
+  highSpeed: z.string().regex(AMOUNT, 'expected an amount above 0 like 1GB or 500MB').optional(),
   ruleDesc: z.string().optional(),
 });
 
@@ -92,7 +98,8 @@ const providerProductSchema = productInfoSchema.transform((info, ctx): Normalise
 
 /** The `data` of a products/list response, all pages joined. */
 const catalogueSchema = z
-  .object({ total: z.number().int().nonnegative(), list: z.array(z.unknown()) })
+  // An empty list would discontinue the whole catalogue, so it is refused like an incomplete one.
+  .object({ total: z.number().int().nonnegative(), list: z.array(z.unknown()).min(1, 'catalogue is empty') })
   .refine(({ total, list }) => total === list.length, 'catalogue is incomplete: list length differs from total');
 
 const codeOf = (row: unknown): string | undefined =>

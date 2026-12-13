@@ -99,6 +99,8 @@ describe('normaliseCatalogue', () => {
         { ...dataPlan, productCode: 'NO-TOTAL', dataTotal: undefined },
         { ...unlimited, productCode: 'NO-CAP', ruleDesc: 'Fair usage applies' },
         { ...dayPass, productCode: 'BAD-PRICE', netPrice: 1.234 },
+        { ...dayPass, productCode: 'ZERO-CAP', highSpeed: '0GB' },
+        { ...dataPlan, productCode: 'HUGE', dataTotal: 3_000_000, usagePeriod: 100_000 },
         { ...dayPass, productCode: undefined },
         'not a product',
         dataPlan,
@@ -110,17 +112,25 @@ describe('normaliseCatalogue', () => {
       [1, 'NO-TOTAL'],
       [2, 'NO-CAP'],
       [3, 'BAD-PRICE'],
-      [4, undefined],
-      [5, undefined],
-      [6, dataPlan.productCode],
+      [4, 'ZERO-CAP'],
+      [5, 'HUGE'],
+      [6, undefined],
+      [7, undefined],
+      [8, dataPlan.productCode],
     ]);
     expect(rejected[0]?.reason).toMatch(/dataTotal/);
     expect(rejected[1]?.reason).toMatch(/highSpeed/);
-    expect(rejected[3]?.reason).toMatch(/productCode/);
-    expect(rejected[5]?.reason).toMatch(/duplicate/i);
+    expect(rejected[3]?.reason).toMatch(/highSpeed/);
+    expect(rejected[4]?.reason).toMatch(/usagePeriod.*dataTotal/);
+    expect(rejected[5]?.reason).toMatch(/productCode/);
+    expect(rejected[7]?.reason).toMatch(/duplicate/i);
   });
 
   it('refuses a list shorter than its total, since absent products would look discontinued', () => {
     expect(() => normaliseCatalogue({ total: 2, list: [dataPlan] })).toThrow(/incomplete/);
+  });
+
+  it('refuses an empty list, which would discontinue every product', () => {
+    expect(() => normaliseCatalogue({ total: 0, list: [] })).toThrow(/empty/);
   });
 });

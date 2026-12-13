@@ -12,7 +12,7 @@ Lists, prices, sells, delivers and refunds travel eSIMs on the website, Shopee a
 
 ## Start from a clean checkout
 
-Needs Node 22+, pnpm 12 and Docker.
+Needs Node 22.9+, pnpm 12 and Docker.
 
 ```bash
 cp .env.example .env

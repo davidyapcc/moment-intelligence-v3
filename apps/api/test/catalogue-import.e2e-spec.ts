@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { CATALOGUE_FILE, importCatalogueFile, writeCatalogue } from '../src/catalogue/import-catalogue.js';
+import { CATALOGUE_FILE, importCatalogueFile, writeCatalogue, type ImportReport } from '../src/catalogue/import-catalogue.js';
 import { normaliseCatalogue, type NormalisedCatalogue } from '../src/catalogue/normalise-catalogue.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { useTestDatabase } from './test-env.js';
@@ -19,10 +19,14 @@ async function loadCatalogue(): Promise<NormalisedCatalogue> {
 }
 
 describe('provider catalogue import', () => {
-  it('seeds all 570 products, with the expected count per country group and type', async () => {
-    const report = await importCatalogueFile(prisma);
+  // Every test starts from the seeded catalogue; tests that change it put it back, so any one can run alone.
+  let seedReport: ImportReport;
+  beforeAll(async () => {
+    seedReport = await importCatalogueFile(prisma);
+  });
 
-    expect(report).toEqual({ created: 570, updated: 0, unchanged: 0, discontinued: 0, rejected: [] });
+  it('seeds all 570 products, with the expected count per country group and type', async () => {
+    expect(seedReport).toEqual({ created: 570, updated: 0, unchanged: 0, discontinued: 0, rejected: [] });
     const counts = await prisma.providerProduct.groupBy({ by: ['countryGroup', 'type'], _count: true });
     const byGroup = Object.fromEntries(counts.map((c) => [`${c.countryGroup} ${c.type}`, c._count]));
     expect(byGroup).toEqual({
