@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { FindOrdersQuery, ProviderClient, ProviderError, ProviderOrder } from './provider-client.js';
 import { signWebhook } from './webhook-signature.js';
 
@@ -23,7 +24,8 @@ export class StubProviderClient implements ProviderClient {
     this.throwQueuedError();
     const existing = this.ordersByKey.get(idempotencyKey);
     if (existing) return existing.orderNo;
-    const orderNo = `PVSTUB${String(this.ordersByKey.size + 1).padStart(10, '0')}`;
+    // Random, so a restart never reissues a number the database already holds (it is unique there).
+    const orderNo = `PVSTUB${String(randomInt(10_000_000_000)).padStart(10, '0')}`;
     this.ordersByKey.set(idempotencyKey, { orderNo, channelOrderNo, productCode, orderStatus: 'NOTACTIVE' });
     return orderNo;
   }

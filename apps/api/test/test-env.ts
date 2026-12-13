@@ -10,5 +10,7 @@ export function useTestDatabase(): string {
     throw new Error('TEST_DATABASE_URL must be set and name a database ending in _test');
   }
   process.env.DATABASE_URL = url;
+  // Tests queue jobs, so they keep to their own Redis database: a running dev app must not work them.
+  process.env.REDIS_URL = process.env.TEST_REDIS_URL ?? new URL('/15', process.env.REDIS_URL).toString();
   return url;
 }

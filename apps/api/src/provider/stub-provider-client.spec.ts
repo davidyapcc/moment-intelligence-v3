@@ -51,4 +51,10 @@ describe('StubProviderClient', () => {
     await expect(stub.createOrder('A', 'SHP-1-1', 'key-1')).rejects.toMatchObject({ subCode: '4010' });
     await expect(stub.createOrder('A', 'SHP-1-1', 'key-1')).resolves.toMatch(/^PVSTUB/);
   });
+
+  it('does not reuse an orderNo after a restart, since the database keeps the old ones', async () => {
+    const first = await new StubProviderClient('secret').createOrder('A', 'SHP-1-1', 'key-1');
+
+    await expect(new StubProviderClient('secret').createOrder('A', 'SHP-2-1', 'key-2')).resolves.not.toBe(first);
+  });
 });
