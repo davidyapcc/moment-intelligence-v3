@@ -78,6 +78,7 @@ export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed,
   readonly priceUpdates: { externalItemId: string; prices: PriceUpdate[] }[] = [];
   readonly deliveries: { externalOrderId: string; externalLineIds: string[] }[] = [];
   private readonly orders = new Map<string, ChannelOrder>();
+  private readonly updatedAt = new Map<string, Date>();
   private readonly settlements = new Map<string, ChannelSettlementEntry[]>();
   private readonly returns = new Map<string, ChannelReturn>();
   private queuedError?: Error;
@@ -131,6 +132,11 @@ export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed,
     return structuredClone(this.getOrder(externalOrderId));
   }
 
+  async listUpdatedOrders(since: Date, until: Date): Promise<string[]> {
+    this.throwQueuedError();
+    return [...this.updatedAt].filter(([, at]) => at >= since && at <= until).map(([externalOrderId]) => externalOrderId);
+  }
+
   async markDelivered(externalOrderId: string, externalLineIds: string[]): Promise<void> {
     this.throwQueuedError();
     this.getOrder(externalOrderId);
@@ -170,12 +176,14 @@ export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed,
       })),
     };
     this.orders.set(order.externalOrderId, order);
+    this.updatedAt.set(order.externalOrderId, new Date());
     return structuredClone(order);
   }
 
   setOrderState(externalOrderId: string, state: ChannelOrderState): void {
     const order = this.getOrder(externalOrderId);
     this.orders.set(externalOrderId, { ...order, state, rawStatus: ORDER_STATUS[this.channel][state] });
+    this.updatedAt.set(externalOrderId, new Date());
   }
 
   /**

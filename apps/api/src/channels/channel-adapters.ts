@@ -95,6 +95,8 @@ export interface OrderFeed {
   /** Reads a verified push; throws if the body has the wrong shape. */
   parsePush(rawBody: Buffer): ParsedPush;
   fetchOrder(externalOrderId: string): Promise<ChannelOrder>;
+  /** External ids of the orders updated in the window, for the poll that backs up lost pushes (ADR 0012). */
+  listUpdatedOrders(since: Date, until: Date): Promise<string[]>;
   /** Tells the platform these lines' eSIMs were delivered (Lazada digital goods; nothing on Shopee). */
   markDelivered(externalOrderId: string, externalLineIds: string[]): Promise<void>;
 }

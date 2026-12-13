@@ -40,7 +40,7 @@ pnpm test
 Vitest runs two projects:
 
 - **unit**: `apps/api/src/**/*.spec.ts`, no services needed.
-- **db**: `apps/api/test/**/*.e2e-spec.ts`, Nest app + supertest against the `esim_test` database. The run migrates `esim_test` first, and every file starts from empty tables, so files run one at a time. `TEST_DATABASE_URL` must name a database ending in `_test`, because the suite wipes it.
+- **db**: `apps/api/test/**/*.e2e-spec.ts`, Nest app + supertest against the `esim_test` database. The run migrates `esim_test` first, and every file starts from empty tables, so files run one at a time. Tests queue jobs in their own Redis database (`TEST_REDIS_URL`, default 15), so a running app does not pick them up. `TEST_DATABASE_URL` must name a database ending in `_test`, because the suite wipes it.
 
 Compose creates `esim_test` the first time the Postgres volume starts. If your volume predates that, run `docker compose down -v` and `pnpm db:up` again.
 
@@ -193,7 +193,21 @@ Decimals are sent as strings. A price change that would take a Shopee listing pa
 
 ## Async work
 
-Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). The BullMQ connection, the relay loop and the `OutboxMessage` table exist; the relay starts moving rows, and job types appear, with the first slice that writes them (DAV-10).
+Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). Code writes an `OutboxMessage` in the transaction that causes the work (`writeOutbox` in `apps/api/src/queue/outbox.ts`); every second the relay claims `PENDING` rows with `FOR UPDATE SKIP LOCKED`, adds each to its queue under job id `outbox-<row id>` and marks it `SENT`. A type with no entry in `OUTBOX_ROUTES` stays `PENDING`. A marketplace fetch is tried 5 times (the poll is the backstop); an eSIM purchase is retried with exponential backoff capped at 10 minutes, for about a week, always with the same idempotency key.
+
+## Orders
+
+([ADR 0012](docs/adr/0012-order-intake.md)) An order is stored once per (channel, external order id), and the first time it is seen paid, one eSIM per unit is created with its outbox message in the same transaction. A worker then saves a `ProviderPurchase` with a UUID v4 idempotency key and only then calls the provider. A permanent provider error fails the purchase and the eSIM.
+
+| Route | What it does |
+|---|---|
+| `POST /orders` | Website order: `{ orderNo, buyer: { name, email }, items: [{ variationId, quantity }] }`, up to 10 items of quantity 1-10. 201; the same body again is 200 with the stored order; a different body under the same `orderNo` is 409. |
+| `POST /webhooks/shopee`, `POST /webhooks/lazada` | Marketplace push: checks the signature (401), stores it once and queues the fetch. |
+| `POST /admin/esims/:id/retry` | Buys again, with a new key, for an eSIM whose purchase failed (admin key; 202, or 409 if it did not fail). |
+
+Every 10 minutes a poll also fetches the orders each marketplace updated in the last hour, so a lost push is not a lost order, and retries every pushed order that has not synced yet, however old. A line whose seller SKU matches no variation stops the whole order: the reason is on the `InboundEvent` (or in the log) until an admin fixes it. With `PROVIDER_MODE=stub` no provider webhook arrives, so eSIMs stay `PURCHASING`.
+
+`POST /orders` has no authentication or rate limit, because payment is out of scope: add both before it is reachable without a payment step in front.
 
 ## Schema
 

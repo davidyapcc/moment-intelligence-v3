@@ -218,8 +218,8 @@ model ProviderPurchase {
   idempotencyKey String                 @unique
   /// The provider's orderNo; null until it answers.
   orderNo        String?                @unique
-  /// Our reference sent as channelOrderNo and echoed back on webhooks.
-  channelOrderNo String                 @unique
+  /// Our reference sent as channelOrderNo and echoed back on webhooks; the same for every purchase of one eSIM (ADR 0012).
+  channelOrderNo String
   status         ProviderPurchaseStatus @default(CREATED)
   errorCode      String?
   errorMessage   String?
@@ -230,6 +230,8 @@ model ProviderPurchase {
 
   /// At most one live purchase per eSIM: a second worker or an early retry cannot buy a second eSIM.
   @@unique([esimId], where: raw("status <> 'FAILED'"))
+  /// One live purchase per channelOrderNo too; a failed one keeps its number.
+  @@unique([channelOrderNo], where: raw("status <> 'FAILED'"))
   @@index([esimId])
 }
 

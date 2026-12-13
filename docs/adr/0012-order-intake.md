@@ -7,7 +7,7 @@ Shopee and Lazada orders reach us two ways, and both end in the same handler:
 
 The handler stores an order the first time it sees it, keyed on (channel, external order id), and updates its raw `channelStatus` afterwards. **eSIMs and their outbox messages are created in the transaction that first sees the order `READY`** (ADR 0010's normalised state), and only if it has none yet. An order cancelled before that never buys anything; a cancellation after it is a refund (DAV-13).
 
-If an order line carries a seller SKU that matches no variation on that channel, the order is **not stored**: the error goes on the `InboundEvent` (or the poll job's log) and nothing is bought. An admin fixes the cause, and the next push or poll picks the order up.
+If an order line carries a seller SKU that matches no variation on that channel, the order is **not stored**: the error goes on the `InboundEvent` (or the poll job's log) and nothing is bought. An admin fixes the cause, and the next push or poll picks the order up: each poll also retries every pushed order whose `InboundEvent` still has an error, however old.
 
 Website orders come from our own `POST` endpoint with the website's own order number as the external id. A repeat with the same number and body returns the existing order (200; the first returns 201), and a repeat with a different body gets 409. Payment is out of scope, so a website order is `READY` at once.
 

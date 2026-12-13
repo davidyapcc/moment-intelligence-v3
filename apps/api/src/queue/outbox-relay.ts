@@ -1,6 +1,18 @@
+import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
 
 const RELAY_INTERVAL_MS = 1_000;
+const BATCH_SIZE = 100;
+const RELAY_TIMEOUT_MS = 30_000;
+
+interface ClaimedMessage {
+  id: number;
+  type: OutboxType;
+  payload: unknown;
+}
 
 /**
  * Moves outbox rows onto BullMQ queues (ADR 0003). Business code never enqueues directly:
@@ -9,7 +21,17 @@ const RELAY_INTERVAL_MS = 1_000;
 @Injectable()
 export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(OutboxRelay.name);
+  private readonly queues: Record<string, Queue>;
   private timer?: NodeJS.Timeout;
+  private isRelaying = false;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @InjectQueue(ORDERS_QUEUE) orders: Queue,
+    @InjectQueue(PURCHASES_QUEUE) purchases: Queue,
+  ) {
+    this.queues = { [ORDERS_QUEUE]: orders, [PURCHASES_QUEUE]: purchases };
+  }
 
   onApplicationBootstrap(): void {
     this.timer = setInterval(() => void this.tick(), RELAY_INTERVAL_MS);
@@ -21,20 +43,37 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
   }
 
   /**
-   * Relays one batch and returns how many rows it moved.
-   * shortcut: relays nothing until the first async slice (DAV-10) writes OutboxMessage rows; then claim
-   * PENDING rows past availableAt with FOR UPDATE SKIP LOCKED, add each to its queue with jobId
-   * `outbox-<row id>` (BullMQ refuses a plain integer id), and mark it SENT.
+   * Relays one batch and returns how many rows it moved. The rows stay locked until they are
+   * marked SENT, so another instance skips them; a crash in between adds them again under the
+   * same job id, and every handler is safe to run twice.
    */
   async relayBatch(): Promise<number> {
-    return 0;
+    return this.prisma.$transaction(async (tx) => {
+      // Prisma fills availableAt from this process's clock, so compare with it, not the database's now().
+      const rows = await tx.$queryRaw<ClaimedMessage[]>`
+        SELECT id, type, payload FROM "OutboxMessage"
+        WHERE status = 'PENDING' AND "availableAt" <= ${new Date()} AND type = ANY(${Object.keys(OUTBOX_ROUTES)})
+        ORDER BY id LIMIT ${BATCH_SIZE} FOR UPDATE SKIP LOCKED`;
+      for (const { id, type, payload } of rows) {
+        const { queue, job } = OUTBOX_ROUTES[type];
+        await this.queues[queue]!.add(type, payload, { ...job, jobId: `outbox-${id}`, removeOnComplete: true });
+      }
+      await tx.outboxMessage.updateMany({ where: { id: { in: rows.map((row) => row.id) } }, data: { status: 'SENT' } });
+      return rows.length;
+      // Longer than the 5 s default: a batch that timed out would be claimed again each time, starving later rows.
+    }, { timeout: RELAY_TIMEOUT_MS });
   }
 
   private async tick(): Promise<void> {
+    // A slow Redis must not stack up overlapping batches.
+    if (this.isRelaying) return;
+    this.isRelaying = true;
     try {
       await this.relayBatch();
     } catch (error) {
       this.logger.error('Outbox relay batch failed', error instanceof Error ? error.stack : error);
+    } finally {
+      this.isRelaying = false;
     }
   }
 }

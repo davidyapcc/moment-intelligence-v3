@@ -8,7 +8,8 @@ const ENV_FILE = '../../.env';
 if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: marketplace push signatures are checked over the exact bytes received (ADR 0007).
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   app.enableShutdownHooks();
   await app.listen(app.get<Env>(ENV).PORT);
 }

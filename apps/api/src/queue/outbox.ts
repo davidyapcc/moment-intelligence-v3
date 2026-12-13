@@ -1,0 +1,34 @@
+import type { JobsOptions } from 'bullmq';
+import type { MarketplaceChannel } from '../channels/channel-adapters.js';
+import type { Prisma } from '../generated/prisma/client.js';
+
+export const ORDERS_QUEUE = 'orders';
+export const PURCHASES_QUEUE = 'purchases';
+
+const RETRY_DELAY_MS = 5_000;
+
+/** Outbox message types and what each carries (ADR 0003). */
+export interface OutboxPayloads {
+  'fetch-order': { channel: MarketplaceChannel; externalOrderId: string; inboundEventId: number };
+  'buy-esim': { esimId: number };
+}
+
+export type OutboxType = keyof OutboxPayloads;
+
+/** Where the relay sends each type. A type with no route stays PENDING until a slice adds one. */
+export const OUTBOX_ROUTES: Record<OutboxType, { queue: string; job: JobsOptions }> = {
+  // The 10-minute poll is the backstop once these attempts run out.
+  'fetch-order': { queue: ORDERS_QUEUE, job: { attempts: 5, backoff: { type: 'exponential', delay: RETRY_DELAY_MS } } },
+  // Giving up would strand the eSIM, and failing it could buy twice later, so it retries for about
+  // a week with the same idempotency key (the worker caps the delay).
+  'buy-esim': { queue: PURCHASES_QUEUE, job: { attempts: 1_000, backoff: { type: 'custom', delay: RETRY_DELAY_MS } } },
+};
+
+/** Writes work into the outbox; call it in the transaction that causes the work. */
+export async function writeOutbox<T extends OutboxType>(
+  tx: Prisma.TransactionClient,
+  type: T,
+  payloads: OutboxPayloads[T][],
+): Promise<void> {
+  await tx.outboxMessage.createMany({ data: payloads.map((payload) => ({ type, payload: { ...payload } })) });
+}
