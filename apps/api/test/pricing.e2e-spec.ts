@@ -9,7 +9,7 @@ import { writeCatalogue } from '../src/catalogue/import-catalogue.js';
 import type { NormalisedProduct } from '../src/catalogue/normalise-catalogue.js';
 import type { Channel } from '../src/generated/prisma/enums.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { LISTING_PRICES_CHANGED } from '../src/pricing/price-changes.js';
+import { LISTING_PRICES_CHANGED } from '../src/pricing/outbox-types.js';
 import { PricingService } from '../src/pricing/pricing.service.js';
 import { OutboxRelay } from '../src/queue/outbox-relay.js';
 

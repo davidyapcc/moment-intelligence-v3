@@ -10,6 +10,8 @@ import type { Channel, RefundStatus, SettlementKind } from '../generated/prisma/
 /** Channels that have adapters; the website has none. */
 export type MarketplaceChannel = Extract<Channel, 'SHOPEE' | 'LAZADA'>;
 
+export const MARKETPLACE_CHANNELS = ['SHOPEE', 'LAZADA'] as const satisfies readonly MarketplaceChannel[];
+
 // ---------------------------------------------------------------------------
 // ListingPublisher
 // ---------------------------------------------------------------------------

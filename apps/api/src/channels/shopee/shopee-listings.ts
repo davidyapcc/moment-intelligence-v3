@@ -111,7 +111,9 @@ export class ShopeeListingPublisher implements ListingPublisher {
       // shortcut: only "No Brand" is sent; a real brand also needs its original_brand_name in LISTING_DEFAULTS.
       ...(this.defaults.brandId === NO_BRAND_ID && { brand: { brand_id: NO_BRAND_ID, original_brand_name: 'No Brand' } }),
     };
-    const response = await this.client.shopCall(PATHS.addItem, { method: 'POST', body }).catch((error: unknown) => {
+    // Fetched first: a failed refresh sent nothing to add_item, so it stays retryable.
+    const token = await this.client.accessToken();
+    const response = await this.client.shopCall(PATHS.addItem, { method: 'POST', body }, token).catch((error: unknown) => {
       if (!(error instanceof ShopeeError) || !error.retryable || RETRYABLE_ERRORS.has(error.code ?? '')) throw error;
       throw new ShopeeError(`${error.message}; the item may exist: check Shopee for "${listing.title}" before retrying`, false, error.code);
     });

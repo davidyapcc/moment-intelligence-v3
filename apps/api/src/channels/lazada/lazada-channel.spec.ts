@@ -273,6 +273,12 @@ describe('Lazada client and channel over HTTP', () => {
       await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false });
     });
 
+    it('keeps a create refused by a bare HTTP 429 retryable', async () => {
+      reply('/product/create', { status: 429, body: '' });
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: true });
+    });
+
     it('keeps a rate-limited create retryable, since Lazada refused it before doing anything', async () => {
       reply('/product/create', fail('ApiCallLimit'));
 

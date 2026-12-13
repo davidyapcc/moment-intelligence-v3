@@ -248,6 +248,15 @@ describe('Shopee over HTTP', () => {
       await expect(adapters.listings.publish(draft)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/may exist/) });
     });
 
+    it('keeps a create retryable when only the token refresh failed, since nothing was sent', async () => {
+      credential.accessTokenExpiresAt = new Date(Date.now() - 1);
+      reply('/api/v2/media_space/upload_image', ok({ image_info: { image_id: 'img-1' } }));
+      reply('/api/v2/auth/access_token/get', { status: 502, body: 'bad gateway' });
+
+      await expect(adapters.listings.publish(draft)).rejects.toMatchObject({ retryable: true });
+      expect(callsTo('/api/v2/product/add_item')).toEqual([]);
+    });
+
     it.each([
       ['error_rate_limit', fail('error_rate_limit')],
       ['HTTP 429', { status: 429, body: '' }],

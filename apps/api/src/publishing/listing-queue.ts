@@ -1,12 +1,10 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import type { MarketplaceChannel } from '../channels/channel-adapters.js';
+import { MARKETPLACE_CHANNELS, type MarketplaceChannel } from '../channels/channel-adapters.js';
 import { Prisma, type PrismaClient } from '../generated/prisma/client.js';
 import { lockListings, queuePriceChanges } from '../pricing/price-changes.js';
 import { PUBLISH_LISTING, writeOutbox } from '../queue/outbox.js';
 
 /** The ways a listing gets onto its channel's queue, each through the outbox (ADR 0003, 0014). */
-
-export const MARKETPLACE_CHANNELS = ['SHOPEE', 'LAZADA'] as const satisfies readonly MarketplaceChannel[];
 
 /**
  * Queues a publish for every listing of these channels that was never queued, and returns how many. A FAILED

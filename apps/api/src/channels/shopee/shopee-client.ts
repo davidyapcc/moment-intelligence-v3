@@ -65,11 +65,17 @@ export class ShopeeClient {
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
   }
 
-  /** A shop API call with the shop's current access token; resolves with the envelope's `response`. */
-  async shopCall(path: string, request: ShopeeRequest): Promise<unknown> {
-    const accessToken = await withShopToken(this.prisma, 'SHOPEE', this.config.shopId, (refreshToken, signal) =>
-      this.refreshToken(refreshToken, signal),
-    );
+  /** The shop's current access token, refreshed first when it is about to expire. */
+  accessToken(): Promise<string> {
+    return withShopToken(this.prisma, 'SHOPEE', this.config.shopId, (refreshToken, signal) => this.refreshToken(refreshToken, signal));
+  }
+
+  /**
+   * A shop API call; resolves with the envelope's `response`. Pass accessToken() when a failure to get the
+   * token must be told apart from a failure of the call itself.
+   */
+  async shopCall(path: string, request: ShopeeRequest, token?: string): Promise<unknown> {
+    const accessToken = token ?? (await this.accessToken());
     const envelope = await this.send(path, request, { accessToken, shopId: this.config.shopId });
     return envelope.response;
   }

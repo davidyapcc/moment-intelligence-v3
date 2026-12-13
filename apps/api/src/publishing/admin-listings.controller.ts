@@ -1,9 +1,10 @@
 import { Body, Controller, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { AdminApiKeyGuard } from '../auth/admin-api-key.guard.js';
+import { MARKETPLACE_CHANNELS } from '../channels/channel-adapters.js';
 import { parseRequest } from '../http/parse-request.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { MARKETPLACE_CHANNELS, publishListing, pushListingPrices, queueUnpublished } from './listing-queue.js';
+import { publishListing, pushListingPrices, queueUnpublished } from './listing-queue.js';
 
 const listingIdSchema = z.coerce.number().pipe(z.int32().positive());
 // Strict for the same reason: a mistyped ?channel= would publish both.

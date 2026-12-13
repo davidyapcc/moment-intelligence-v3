@@ -159,7 +159,9 @@ export class LazadaClient {
     const envelope = envelopeSchema.safeParse(parseJson(text));
     if (!envelope.success) {
       const retryable = status < 400 || status === 429;
-      throw new LazadaError(`Lazada ${path} sent an unexpected response (HTTP ${status})`, retryable);
+      // A bare 429 is the rate limit too, so it gets a rate-limit code.
+      const limit = status === 429 ? 'ApiCallLimit' : undefined;
+      throw new LazadaError(`Lazada ${path} sent an unexpected response (HTTP ${status})`, retryable, limit);
     }
     const { code, type, message, request_id } = envelope.data;
     if (code !== '0') {
