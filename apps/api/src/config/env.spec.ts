@@ -7,6 +7,7 @@ const VALID = {
   PROVIDER_BASE_URL: 'https://provider.example.com/openapi',
   PROVIDER_ACCOUNT_ID: 'account',
   PROVIDER_SECRET: 'secret',
+  PROVIDER_WEBHOOK_SECRET: 'webhook-secret',
   SHOPEE_PARTNER_ID: 'partner',
   SHOPEE_PARTNER_KEY: 'key',
   LAZADA_APP_KEY: 'app',

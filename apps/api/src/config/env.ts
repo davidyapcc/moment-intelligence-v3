@@ -8,6 +8,9 @@ export const envSchema = z.object({
   PROVIDER_BASE_URL: z.url(),
   PROVIDER_ACCOUNT_ID: z.string().min(1),
   PROVIDER_SECRET: z.string().min(1),
+  PROVIDER_WEBHOOK_SECRET: z.string().min(1),
+  // stub: the in-memory provider for local runs, since the provider has no sandbox.
+  PROVIDER_MODE: z.enum(['http', 'stub']).default('http'),
   SHOPEE_PARTNER_ID: z.string().min(1),
   SHOPEE_PARTNER_KEY: z.string().min(1),
   LAZADA_APP_KEY: z.string().min(1),
