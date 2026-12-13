@@ -167,13 +167,15 @@ model Order {
 }
 
 model OrderItem {
-  id           Int     @id @default(autoincrement())
-  orderId      Int
-  variationId  Int
+  id              Int      @id @default(autoincrement())
+  orderId         Int
+  variationId     Int
   /// > 0 (CHECK in the migration).
-  quantity     Int
+  quantity        Int
   /// Price at sale; later price changes never rewrite it.
-  unitPriceMyr Decimal @db.Decimal(12, 2)
+  unitPriceMyr    Decimal  @db.Decimal(12, 2)
+  /// The platform's line ids (ADR 0010): one per unit on Lazada, in the eSIMs' order, to mark each delivered.
+  externalLineIds String[] @default([])
 
   order     Order     @relation(fields: [orderId], references: [id])
   variation Variation @relation(fields: [variationId], references: [id])
@@ -194,21 +196,26 @@ enum EsimStatus {
 
 /// One eSIM owed to the buyer: one row per unit of an order item (ADR 0006).
 model Esim {
-  id                  Int        @id @default(autoincrement())
-  orderItemId         Int
+  id                    Int        @id @default(autoincrement())
+  orderItemId           Int
   /// Our state; the provider's view is kept apart in providerOrderStatus and profileStatus.
-  status              EsimStatus @default(PENDING)
-  iccid               String?    @unique
+  status                EsimStatus @default(PENDING)
+  iccid                 String?    @unique
   /// LPA string (LPA:1$server$code) the install QR code is built from.
-  lpaString           String?
+  lpaString             String?
   /// The provider product's netPriceUsd at sale.
-  costUsd             Decimal    @db.Decimal(12, 2)
-  deliveredAt         DateTime?  @db.Timestamptz(3)
+  costUsd               Decimal    @db.Decimal(12, 2)
+  deliveredAt           DateTime?  @db.Timestamptz(3)
   /// Provider orderStatus (NOTACTIVE, INUSE, ...) and profileStatus (nodownload, activated, ...).
-  providerOrderStatus String?
-  profileStatus       String?
-  createdAt           DateTime   @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime   @updatedAt @db.Timestamptz(3)
+  providerOrderStatus   String?
+  profileStatus         String?
+  /// The provider's time of the status above; an older event is ignored (ADR 0013).
+  providerOrderStatusAt DateTime?  @db.Timestamptz(3)
+  profileStatusAt       DateTime?  @db.Timestamptz(3)
+  /// Set when an admin has to act: issued after a refund, or bought twice (ADR 0013).
+  flaggedReason         String?
+  createdAt             DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime   @updatedAt @db.Timestamptz(3)
 
   orderItem         OrderItem          @relation(fields: [orderItemId], references: [id])
   providerPurchases ProviderPurchase[]
@@ -238,6 +245,9 @@ model ProviderPurchase {
   status         ProviderPurchaseStatus @default(CREATED)
   errorCode      String?
   errorMessage   String?
+  /// What this purchase bought, kept even when the eSIM does not take it (ADR 0013).
+  iccid          String?
+  lpaString      String?
   createdAt      DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime               @updatedAt @db.Timestamptz(3)
 

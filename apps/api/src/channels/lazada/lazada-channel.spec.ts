@@ -460,13 +460,32 @@ describe('Lazada client and channel over HTTP', () => {
         body: { code: '0', result: { success: 'true', data: { orders: [{ order_id: '300', order_item_list: [{ order_item_id: '1', item_err_code: '700020', msg: 'not digital', retry }] }] } } },
       });
       reply('/order/digital/delivered', result('false'), result('true'));
+      reply('/order/items/get', ok([]));
 
       await expect(channel().markDelivered('300', ['1'])).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/1: 700020 not digital/) });
       await expect(channel().markDelivered('300', ['1'])).rejects.toMatchObject({ retryable: true });
     });
 
+    it('counts a refusal for items Lazada already shows as delivered as success', async () => {
+      const item = (id: string, status: string) => ({ order_item_id: id, sku: 'P-1', item_price: '10.00', status, currency: 'MYR' });
+      const refusal = { body: { code: '0', result: { success: false, errorCode: '700099', errorMsg: 'refused' } } };
+      reply('/order/digital/delivered', refusal, refusal);
+      reply('/order/items/get', ok([item('1', 'delivered'), item('2', 'confirmed')]), ok([item('1', 'delivered'), item('2', 'pending')]));
+
+      await expect(channel().markDelivered('300', ['1', '2'])).resolves.toBeUndefined();
+      await expect(channel().markDelivered('300', ['1', '2'])).rejects.toMatchObject({ code: '700099' });
+    });
+
+    it('stays retryable when the delivered check after a refusal cannot be answered', async () => {
+      reply('/order/digital/delivered', { body: { code: '0', result: { success: false, errorCode: '700099', errorMsg: 'refused' } } });
+      reply('/order/items/get', { status: 503, body: {} });
+
+      await expect(channel().markDelivered('300', ['1'])).rejects.toMatchObject({ retryable: true });
+    });
+
     it('fails permanently when Lazada refuses the whole request', async () => {
       reply('/order/digital/delivered', { body: { code: '0', result: { success: false, errorCode: '700019', errorMsg: "order can't be null" } } });
+      reply('/order/items/get', ok([]));
 
       await expect(channel().markDelivered('300', ['1'])).rejects.toMatchObject({ retryable: false, code: '700019' });
     });

@@ -8,7 +8,7 @@
 
 - From `PURCHASING`: the eSIM becomes `ISSUED` and is queued for delivery.
 - From `REFUNDED`: nothing is delivered, and the eSIM is flagged so an admin asks the provider for credit.
-- From a purchase we had marked failed: the eSIM is issued and delivered as normal, unless an admin retry already started a second purchase; then both are stored and the eSIM is flagged, because we may own two eSIMs.
+- From a purchase we had marked failed: the eSIM is issued and delivered as normal, unless an admin retry already started a second purchase; then both are stored and the eSIM is flagged, because we may own two eSIMs. If that second purchase then fails, we own exactly the first one: it is issued and delivered, and the flag stays.
 
 **Status events (`eventType 4` and `5`)** update only the mirrored `profileStatus` / `providerOrderStatus`, also on a refunded eSIM. Their retries can arrive out of order, so each field has its own timestamp (`profileStatusAt`, `providerOrderStatusAt`) and an event is applied only when it is newer.
 

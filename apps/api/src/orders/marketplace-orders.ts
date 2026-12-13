@@ -144,7 +144,8 @@ export class MarketplaceOrders {
         variations.find((v) => v.providerProduct.productCode === line.sellerSku) ??
         variations.find((v) => v.externalSkuId !== null && v.externalSkuId === line.externalSkuId);
       if (!variation) throw new UnknownSkuError(channel, line.sellerSku);
-      return { variationId: variation.id, quantity: line.quantity, unitPriceMyr: line.unitPriceMyr };
+      const { quantity, unitPriceMyr, externalLineIds } = line;
+      return { variationId: variation.id, quantity, unitPriceMyr, externalLineIds };
     });
   }
 }

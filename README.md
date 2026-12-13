@@ -222,10 +222,21 @@ With `CHANNEL_MODE=stub` the published items live in the app's memory: after a r
 | `POST /orders` | Website order: `{ orderNo, buyer: { name, email }, items: [{ variationId, quantity }] }`, up to 10 items of quantity 1-10. 201; the same body again is 200 with the stored order; a different body under the same `orderNo` is 409. |
 | `POST /webhooks/shopee`, `POST /webhooks/lazada` | Marketplace push: checks the signature (401), stores it once and queues the fetch. |
 | `POST /admin/esims/:id/retry` | Buys again, with a new key, for an eSIM whose purchase failed (admin key; 202, or 409 if it did not fail). |
+| `GET /admin/esims?status=FAILED` | eSIMs in one status (500 at most, flagged then newest), with the provider's error and any `flaggedReason` (admin key). |
+| `POST /webhooks/provider` | The provider's webhooks: checks the signature (401), else always `{"code":"0000","msg":"success"}`. |
+| `GET /orders/:orderNo/esims?email=` | A website buyer's eSIMs with their LPA string once issued; refunded ones are hidden. 404 for a wrong email. |
 
-Every 10 minutes a poll also fetches the orders each marketplace updated in the last hour, so a lost push is not a lost order, and retries every pushed order that has not synced yet, however old. A line whose seller SKU matches no variation stops the whole order: the reason is on the `InboundEvent` (or in the log) until an admin fixes it. With `PROVIDER_MODE=stub` no provider webhook arrives, so eSIMs stay `PURCHASING`.
+Every 10 minutes a poll also fetches the orders each marketplace updated in the last hour, so a lost push is not a lost order, and retries every pushed order that has not synced yet, however old. A line whose seller SKU matches no variation stops the whole order: the reason is on the `InboundEvent` (or in the log) until an admin fixes it. With `PROVIDER_MODE=stub` no provider webhook arrives by itself, so eSIMs stay `PURCHASING`.
 
 `POST /orders` has no authentication or rate limit, because payment is out of scope: add both before it is reachable without a payment step in front.
+
+## Provider webhooks and delivery
+
+([ADR 0013](docs/adr/0013-provider-webhooks-and-delivery.md)) A webhook is applied inside the request, in one transaction: the `InboundEvent`, the eSIM and its purchase, and the delivery outbox message. A repeat hits the unique dedupe key and changes nothing. A signed event of an unknown type or shape, or for something we do not know, is acknowledged and kept on its `InboundEvent` with `error` set.
+
+An order-created event issues or fails one eSIM; a failure is never retried automatically. A success that arrives late is always recorded on its purchase, and an eSIM that needs a person (issued after a refund, or bought twice) gets a `flaggedReason`. Profile and order status events only update the mirrored statuses, and only forwards in the provider's time.
+
+A worker then delivers each issued eSIM, at least once: it sends (a log line on every channel, as no mail or chat API exists), tells Lazada the unit was delivered, then marks it `DELIVERED`. Delivery is retried for about 40 minutes; a channel refusal a retry cannot fix stops at once, and the eSIM stays `ISSUED`.
 
 ## Schema
 

@@ -66,6 +66,8 @@ const MAX_TRANSACTION_PAGES = 10;
 // /finance/transaction/details/get wants a window under 180 days, in Malaysian dates (UTC+8).
 const TRANSACTION_WINDOW_DAYS = 179;
 const MALAYSIA_UTC_OFFSET_MS = 8 * 3600_000;
+// Item statuses that mean the buyer has it; "confirmed" follows "delivered".
+const DELIVERED_STATUSES = new Set(['delivered', 'confirmed']);
 const DAY_MS = 24 * 3600_000;
 
 /** Returns a usable access token for the shop (withShopToken in the app). */
@@ -205,6 +207,24 @@ export class LazadaChannel implements ListingPublisher, OrderFeed, SettlementFee
     // Written by hand so the ids go out as JSON numbers without passing through a double.
     const request = `{"orders":[{"order_id":${externalOrderId},"order_item_list":[${externalLineIds.join(',')}]}]}`;
     const token = await this.accessToken();
+    try {
+      await this.sendDelivered(externalOrderId, request, token);
+    } catch (error) {
+      // "Already delivered" counts as success (ADR 0013). Lazada documents no code for it, so ask for
+      // the items' status instead of guessing one.
+      const isRefusal = error instanceof LazadaError && !error.retryable;
+      // A lookup that fails throws its own error, so a timeout here is retried instead of passing as a refusal.
+      if (!isRefusal || !(await this.isDelivered(externalOrderId, externalLineIds, token))) throw error;
+    }
+  }
+
+  private async isDelivered(externalOrderId: string, externalLineIds: string[], token: string): Promise<boolean> {
+    const body = await this.client.call('GET', '/order/items/get', { order_id: externalOrderId }, token);
+    const items = parseLazada(z.array(orderItemSchema), body.data, '/order/items/get');
+    return externalLineIds.every((id) => items.some((item) => item.order_item_id === id && DELIVERED_STATUSES.has(item.status)));
+  }
+
+  private async sendDelivered(externalOrderId: string, request: string, token: string): Promise<void> {
     const body = await this.client.call('POST', '/order/digital/delivered', { digitalDeliveryReq: request }, token);
 
     const result = parseLazada(deliveredSchema, body.result, '/order/digital/delivered');

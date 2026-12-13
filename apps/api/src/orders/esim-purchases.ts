@@ -88,17 +88,36 @@ export class EsimPurchases {
   private async fail({ id, esimId }: ClaimedPurchase, error: ProviderError): Promise<void> {
     this.logger.error(`Purchase ${id} for eSIM ${esimId} failed: ${error.message}`);
     await this.prisma.$transaction(async (tx) => {
+      // The eSIM first, as the webhook does, so the two cannot deadlock.
+      await lockEsim(tx, esimId);
       const { count } = await tx.providerPurchase.updateMany({
         where: { id, status: 'CREATED' },
         data: { status: 'FAILED', errorCode: error.subCode ?? error.code, errorMessage: error.message },
       });
-      if (count > 0) await tx.esim.updateMany({ where: { id: esimId, status: 'PURCHASING' }, data: { status: 'FAILED' } });
+      if (count > 0) await settleFailedEsim(tx, esimId);
     });
   }
 }
 
+/**
+ * For an eSIM whose live purchase just failed; call it with the eSIM row locked. An earlier purchase may
+ * have been issued after all, its late success stored while the failed one was live: we own that eSIM,
+ * so it is delivered rather than left for an admin to buy another (ADR 0013).
+ */
+export async function settleFailedEsim(tx: Prisma.TransactionClient, esimId: number): Promise<void> {
+  const owned = await tx.providerPurchase.findFirst({ where: { esimId, iccid: { not: null } }, orderBy: { id: 'asc' } });
+  const data = owned
+    ? { status: 'ISSUED' as const, iccid: owned.iccid, lpaString: owned.lpaString }
+    : { status: 'FAILED' as const };
+  // Only from PURCHASING: a refunded eSIM stays refunded.
+  const { count } = await tx.esim.updateMany({ where: { id: esimId, status: 'PURCHASING' }, data });
+  if (!owned || count === 0) return;
+  await tx.providerPurchase.update({ where: { id: owned.id }, data: { status: 'ISSUED', errorCode: null, errorMessage: null } });
+  await writeOutbox(tx, 'deliver-esim', [{ esimId }]);
+}
+
 /** Locks the eSIM row until commit, so two workers cannot each start a purchase for it. */
-async function lockEsim(tx: Prisma.TransactionClient, esimId: number): Promise<EsimToBuy | null> {
+export async function lockEsim(tx: Prisma.TransactionClient, esimId: number): Promise<EsimToBuy | null> {
   await tx.$queryRaw`SELECT id FROM "Esim" WHERE id = ${esimId} FOR UPDATE`;
   return tx.esim.findUnique({ where: { id: esimId }, include: ESIM_TO_BUY });
 }
