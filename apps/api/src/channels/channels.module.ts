@@ -1,6 +1,9 @@
 import { Global, Module } from '@nestjs/common';
 import { ENV, type Env } from '../config/env.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { CHANNEL_REGISTRY, type ChannelRegistry } from './channel-adapters.js';
+import { LISTING_DEFAULTS } from './listing-defaults.js';
+import { shopeeAdapters } from './shopee/shopee-adapters.js';
 import { StubChannel, stubAdapters } from './stub/stub-channel.js';
 
 /** Provides CHANNEL_REGISTRY: adapters for Shopee and Lazada, none for the website. */
@@ -9,10 +12,13 @@ import { StubChannel, stubAdapters } from './stub/stub-channel.js';
   providers: [
     {
       provide: CHANNEL_REGISTRY,
-      inject: [ENV],
-      // CHANNEL_MODE only allows 'stub' until DAV-17/DAV-18 add the real clients.
-      useFactory: (env: Env): ChannelRegistry => ({
-        SHOPEE: stubAdapters(new StubChannel('SHOPEE', env.SHOPEE_PARTNER_KEY)),
+      inject: [ENV, PrismaService],
+      useFactory: (env: Env, prisma: PrismaService): ChannelRegistry => ({
+        SHOPEE:
+          env.CHANNEL_MODE === 'http'
+            ? shopeeAdapters(env, prisma, LISTING_DEFAULTS.SHOPEE)
+            : stubAdapters(new StubChannel('SHOPEE', env.SHOPEE_PARTNER_KEY)),
+        // Lazada stays the stub in every mode until its client lands (DAV-18).
         LAZADA: stubAdapters(new StubChannel('LAZADA', env.LAZADA_APP_SECRET)),
       }),
     },

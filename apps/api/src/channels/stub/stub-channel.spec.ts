@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ENV } from '../../config/env.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import { CHANNEL_REGISTRY, type ChannelRegistry } from '../channel-adapters.js';
 import { ChannelsModule } from '../channels.module.js';
 import { StubChannel } from './stub-channel.js';
@@ -151,7 +152,13 @@ describe.each(['SHOPEE', 'LAZADA'] as const)('StubChannel %s', (channel) => {
 describe('ChannelsModule', () => {
   it('registers stub adapters for Shopee and Lazada and none for the website', async () => {
     @Global()
-    @Module({ providers: [{ provide: ENV, useValue: { SHOPEE_PARTNER_KEY: 'k', LAZADA_APP_SECRET: 's' } }], exports: [ENV] })
+    @Module({
+      providers: [
+        { provide: ENV, useValue: { SHOPEE_PARTNER_KEY: 'k', LAZADA_APP_SECRET: 's' } },
+        { provide: PrismaService, useValue: {} },
+      ],
+      exports: [ENV, PrismaService],
+    })
     class TestEnvModule {}
     const moduleRef = await Test.createTestingModule({ imports: [TestEnvModule, ChannelsModule] }).compile();
 
