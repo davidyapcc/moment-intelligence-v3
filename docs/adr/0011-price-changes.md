@@ -7,7 +7,7 @@ Whenever a Shopee or Lazada price may have changed (an override set or cleared, 
 ## Rules around Shopee's 7× limit
 
 - **Override set or cleared:** the listing row is locked (`SELECT … FOR UPDATE`), the listing is checked with the new price in place (`checkListing`, ADR 0008), and an override that breaks 7× is rejected with an error naming the listing and the allowed range. The lock stops two overrides that each pass alone from breaking the listing together.
-- **Markup, rate or cost change:** the change is saved, and any Shopee listing it pushes past 7× gets a `flaggedReason`; its prices are still pushed. The admin response lists the flagged listings. Overrides are fixed in MYR while defaults move, so a store-wide change can break a mixed listing; rejecting the whole change for one listing would block the shop.
+- **Markup, rate or cost change:** the change is saved, and any Shopee listing it pushes past 7× gets a `flaggedReason`, and its prices are held, not pushed, until an admin fixes it: Shopee enforces 7× itself and would refuse them (ADR 0014). The admin response lists the flagged listings. Overrides are fixed in MYR while defaults move, so a store-wide change can break a mixed listing; rejecting the whole change for one listing would block the shop.
 
 ## Considered Options
 
@@ -18,4 +18,4 @@ Whenever a Shopee or Lazada price may have changed (an override set or cleared, 
 
 ## Consequences
 
-Pushes are idempotent and always send the latest price, at the cost of the worker reading prices instead of the message carrying them. A Shopee listing can be live with a 7× breach after a store-wide change until an admin acts on its flag.
+Pushes are idempotent and always send the latest price, at the cost of the worker reading prices instead of the message carrying them. After a store-wide change, a flagged Shopee listing keeps selling at its old prices until an admin acts on its flag.
