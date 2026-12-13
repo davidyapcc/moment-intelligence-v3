@@ -471,7 +471,7 @@ describe('POST /admin/esims/:id/retry', () => {
 
 describe('OutboxRelay', () => {
   it('leaves messages nothing consumes yet PENDING', async () => {
-    const row = await prisma.outboxMessage.create({ data: { type: 'listing-prices-changed', payload: { listingId: 1 } } });
+    const row = await prisma.outboxMessage.create({ data: { type: 'not-routed', payload: {} } });
 
     await expect(relay.relayBatch()).resolves.toBe(0);
     await expect(prisma.outboxMessage.findUniqueOrThrow({ where: { id: row.id } })).resolves.toMatchObject({ status: 'PENDING' });

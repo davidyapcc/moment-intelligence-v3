@@ -18,7 +18,7 @@ import type {
 } from '../channel-adapters.js';
 import { LISTING_DEFAULTS, type LazadaListingDefaults } from '../listing-defaults.js';
 import { withShopToken } from '../shop-token.js';
-import { LazadaClient, LazadaError, lazadaId, parseLazada } from './lazada-client.js';
+import { LazadaClient, LazadaError, lazadaId, parseLazada, RATE_LIMIT_CODES } from './lazada-client.js';
 import { checkLazadaListing, checkPrices, pricePayloads, productPayload, removeSkusPayload } from './lazada-listing.js';
 import {
   orderItemSchema,
@@ -88,8 +88,7 @@ export class LazadaChannel implements ListingPublisher, OrderFeed, SettlementFee
     const token = await this.accessToken();
     const { externalItemId } = listing;
     if (externalItemId === null) {
-      const body = await this.create(listing, token);
-      const created = parseLazada(createdSchema, body.data, '/product/create');
+      const created = await this.create(listing, token);
       const skuIds = new Map(created.sku_list.map((s) => [s.seller_sku, s.sku_id]));
       return publishedIds(listing, created.item_id, skuIds);
     }
@@ -97,15 +96,17 @@ export class LazadaChannel implements ListingPublisher, OrderFeed, SettlementFee
   }
 
   /**
-   * A create whose outcome is unknown (timeout, 5xx, garbled reply: retryable but with no Lazada
-   * code) may have made the item, so it is not retried blindly: a second item, or a SellerSku clash
-   * leaving an item we never stored, would follow. Rate limits carry a code and stay retryable.
+   * A create whose outcome is unknown (timeout, 5xx, garbled reply, Lazada-side ISP error) may have
+   * made the item, so it is not retried blindly: a second item, or a SellerSku clash leaving an item
+   * we never stored, would follow. Only a rate limit is known to have done nothing.
    */
-  private async create(listing: ListingDraft, token: string): Promise<Record<string, unknown>> {
+  private async create(listing: ListingDraft, token: string): Promise<z.infer<typeof createdSchema>> {
     try {
-      return await this.client.call('POST', '/product/create', { payload: productPayload(listing, this.defaults) }, token);
+      const body = await this.client.call('POST', '/product/create', { payload: productPayload(listing, this.defaults) }, token);
+      // Inside the try: an unexpected reply to a create also leaves its outcome unknown.
+      return parseLazada(createdSchema, body.data, '/product/create');
     } catch (error) {
-      if (!(error instanceof LazadaError && error.retryable && error.code === undefined)) throw error;
+      if (!(error instanceof LazadaError && error.retryable && !RATE_LIMIT_CODES.has(error.code ?? ''))) throw error;
       throw new LazadaError(`${error.message}; the item may exist: check Lazada for SellerSku ${listing.variations[0]?.sellerSku} before retrying`, false);
     }
   }

@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   CHANNEL_REGISTRY,
+  MARKETPLACE_CHANNELS,
   type ChannelOrderLine,
   type ChannelRegistry,
   type MarketplaceChannel,
@@ -10,7 +11,6 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { OutboxPayloads } from '../queue/outbox.js';
 import { OrderIntake, type IncomingOrder } from './order-intake.js';
 
-const MARKETPLACES: MarketplaceChannel[] = ['SHOPEE', 'LAZADA'];
 /** The poll looks further back than its interval, so a late or failed run leaves no gap (ADR 0012). */
 const POLL_WINDOW_MS = 60 * 60 * 1_000;
 
@@ -70,7 +70,7 @@ export class MarketplaceOrders {
   /** The backstop for lost pushes. One order or channel that fails does not hold back the rest. */
   async poll(now = new Date()): Promise<void> {
     const since = new Date(now.getTime() - POLL_WINDOW_MS);
-    for (const channel of MARKETPLACES) {
+    for (const channel of MARKETPLACE_CHANNELS) {
       let orderIds: string[];
       try {
         orderIds = await this.feed(channel).listUpdatedOrders(since, now);
@@ -96,7 +96,7 @@ export class MarketplaceOrders {
    */
   private async retryFailedPushes(): Promise<void> {
     const events = await this.prisma.inboundEvent.findMany({
-      where: { source: { in: MARKETPLACES }, processedAt: null, error: { not: null } },
+      where: { source: { in: [...MARKETPLACE_CHANNELS] }, processedAt: null, error: { not: null } },
       orderBy: { id: 'asc' },
     });
     const pushedOrders = events.flatMap(({ id, source, payload }) => {

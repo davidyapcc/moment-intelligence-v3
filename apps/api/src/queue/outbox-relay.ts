@@ -1,8 +1,9 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { DELIVERIES_QUEUE, ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
+import { DELIVERIES_QUEUE, LISTING_QUEUES, ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
 
 const RELAY_INTERVAL_MS = 1_000;
 const BATCH_SIZE = 100;
@@ -30,8 +31,16 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     @InjectQueue(ORDERS_QUEUE) orders: Queue,
     @InjectQueue(PURCHASES_QUEUE) purchases: Queue,
     @InjectQueue(DELIVERIES_QUEUE) deliveries: Queue,
+    @InjectQueue(LISTING_QUEUES.SHOPEE) shopee: Queue,
+    @InjectQueue(LISTING_QUEUES.LAZADA) lazada: Queue,
   ) {
-    this.queues = { [ORDERS_QUEUE]: orders, [PURCHASES_QUEUE]: purchases, [DELIVERIES_QUEUE]: deliveries };
+    this.queues = {
+      [ORDERS_QUEUE]: orders,
+      [PURCHASES_QUEUE]: purchases,
+      [DELIVERIES_QUEUE]: deliveries,
+      [LISTING_QUEUES.SHOPEE]: shopee,
+      [LISTING_QUEUES.LAZADA]: lazada,
+    };
   }
 
   onApplicationBootstrap(): void {
@@ -55,9 +64,12 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
         SELECT id, type, payload FROM "OutboxMessage"
         WHERE status = 'PENDING' AND "availableAt" <= ${new Date()} AND type = ANY(${Object.keys(OUTBOX_ROUTES)})
         ORDER BY id LIMIT ${BATCH_SIZE} FOR UPDATE SKIP LOCKED`;
+      const listingQueues = await queuesByListing(tx, rows);
       for (const { id, type, payload } of rows) {
         const { queue, job } = OUTBOX_ROUTES[type];
-        await this.queues[queue]!.add(type, payload, { ...job, jobId: `outbox-${id}`, removeOnComplete: true });
+        const name = queue ?? listingQueues.get((payload as { listingId: number }).listingId);
+        // No queue: the listing is gone or its channel has no publisher, so there is nothing to do.
+        if (name) await this.queues[name]!.add(type, payload, { ...job, jobId: `outbox-${id}`, removeOnComplete: true });
       }
       await tx.outboxMessage.updateMany({ where: { id: { in: rows.map((row) => row.id) } }, data: { status: 'SENT' } });
       return rows.length;
@@ -77,4 +89,11 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
       this.isRelaying = false;
     }
   }
+}
+
+/** The channel queue of each listing named by a message that has no queue of its own. */
+async function queuesByListing(tx: Prisma.TransactionClient, rows: ClaimedMessage[]): Promise<Map<number, string | undefined>> {
+  const ids = rows.filter((row) => !OUTBOX_ROUTES[row.type].queue).map((row) => (row.payload as { listingId: number }).listingId);
+  const listings = await tx.listing.findMany({ where: { id: { in: ids } }, select: { id: true, channel: true } });
+  return new Map(listings.map(({ id, channel }) => [id, channel === 'WEBSITE' ? undefined : LISTING_QUEUES[channel]]));
 }

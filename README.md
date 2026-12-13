@@ -23,7 +23,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-`pnpm install` also generates the Prisma client. `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`. `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL` and saves each channel's [listings](#listings); re-running it changes nothing (in Docker: `docker compose exec api node dist/seed.js`). The API listens on `http://localhost:3000`, and `GET /health` checks Postgres and Redis.
+`pnpm install` also generates the Prisma client. `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`. `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL` and saves each channel's [listings](#listings) and queues the Shopee and Lazada ones to [publish](#publishing-and-price-pushes) once the app runs; re-running it changes nothing (in Docker: `docker compose exec api node dist/seed.js`). The API listens on `http://localhost:3000`, and `GET /health` checks Postgres and Redis.
 
 To run the API in Docker too (it applies migrations on start):
 
@@ -77,7 +77,7 @@ pnpm listings:print      # the tables below, from the active products in DATABAS
 pnpm listings:generate   # saves listings and variations for each channel that has none (pnpm db:seed runs it too)
 ```
 
-Listings are set up once and never regrouped ([ADR 0006](docs/adr/0006-schema-shape.md)): a product the provider adds later is an unlisted product (`findUnlistedProducts`) for an admin to place. `checkListing(listing, prices, limits)` returns every limit a listing breaks; pricing uses it to reject a Shopee override price past 7×. Platform ids stay empty until the listing is published (DAV-12).
+Listings are set up once and never regrouped ([ADR 0006](docs/adr/0006-schema-shape.md)): a product the provider adds later is an unlisted product (`findUnlistedProducts`) for an admin to place. `checkListing(listing, prices, limits)` returns every limit a listing breaks; pricing uses it to reject a Shopee override price past 7×. Platform ids stay empty until the listing is [published](#publishing-and-price-pushes).
 
 570 active provider products. Prices are default prices: netPriceUsd × markup 1.5 × 4 MYR per USD, rounded to the cent.
 
@@ -193,7 +193,25 @@ Decimals are sent as strings. A price change that would take a Shopee listing pa
 
 ## Async work
 
-Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). Code writes an `OutboxMessage` in the transaction that causes the work (`writeOutbox` in `apps/api/src/queue/outbox.ts`); every second the relay claims `PENDING` rows with `FOR UPDATE SKIP LOCKED`, adds each to its queue under job id `outbox-<row id>` and marks it `SENT`. A type with no entry in `OUTBOX_ROUTES` stays `PENDING`. A marketplace fetch is tried 5 times (the poll is the backstop); an eSIM purchase is retried with exponential backoff capped at 10 minutes, for about a week, always with the same idempotency key.
+Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). Code writes an `OutboxMessage` in the transaction that causes the work (`writeOutbox` in `apps/api/src/queue/outbox.ts`); every second the relay claims `PENDING` rows with `FOR UPDATE SKIP LOCKED`, adds each to its queue under job id `outbox-<row id>` and marks it `SENT`. A type with no entry in `OUTBOX_ROUTES` stays `PENDING`. A marketplace fetch is tried 5 times (the poll is the backstop); an eSIM purchase is retried with exponential backoff capped at 10 minutes, for about a week, always with the same idempotency key. A listing publish or price push is tried 8 times, from 30 s apart and doubling.
+
+## Publishing and price pushes
+
+([ADR 0014](docs/adr/0014-publishing-and-price-pushes.md)) Shopee and Lazada each have one queue worked one job at a time, so two jobs for a listing never overlap. The website publishes nothing.
+
+- **Publish** creates the item with the current prices, stores the item and SKU ids and marks the variations `SYNCED` with `pushedPriceMyr`. `pnpm db:seed` and `pnpm listings:publish` queue every listing never queued before.
+- **Price push** (one message per listing, see [Pricing](#pricing)) reads the current prices and sends those that differ from `pushedPriceMyr`; the adapter splits them into the platform's batches. A listing not yet published is left `PENDING` for its publish.
+- **Status** is on the rows: `Listing.publishStatus` and `publishError`, `Variation.priceSyncStatus` and `priceSyncError`. A retryable failure keeps `PENDING` with the error; a permanent one, or the last attempt, sets `FAILED`.
+- **Half-made items.** Shopee's error names the item, so its id is stored and the retry finishes it. Lazada's only names it in the message: the listing becomes `FAILED`, bulk publish leaves it alone, and an admin links the item (below). A create that times out or gets a server error is treated the same way on both, since the item may exist: it is not retried, and the error says to check the platform first.
+- **7× flag.** A flagged Shopee listing is neither published nor pushed. Setting or clearing an override that brings it back within 7× clears the flag and queues what was held; a markup or rate change that does so does not, so re-save an override.
+
+| Admin route | Effect (all answer 202) |
+|---|---|
+| `POST /admin/listings/publish?channel=` | Queues every listing never queued before; `channel` is `SHOPEE`, `LAZADA` or left out for both |
+| `POST /admin/listings/:id/publish` | Queues one unpublished listing again. Body `{ "externalItemId": "…" }` links an existing item, so none is created |
+| `POST /admin/listings/:id/push-prices` | Queues a published listing's prices again |
+
+With `CHANNEL_MODE=stub` the published items live in the app's memory: after a restart, a price push for one of them fails.
 
 ## Orders
 

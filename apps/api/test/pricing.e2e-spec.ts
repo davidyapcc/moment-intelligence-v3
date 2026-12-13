@@ -9,8 +9,9 @@ import { writeCatalogue } from '../src/catalogue/import-catalogue.js';
 import type { NormalisedProduct } from '../src/catalogue/normalise-catalogue.js';
 import type { Channel } from '../src/generated/prisma/enums.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { LISTING_PRICES_CHANGED } from '../src/pricing/price-changes.js';
+import { LISTING_PRICES_CHANGED } from '../src/pricing/outbox-types.js';
 import { PricingService } from '../src/pricing/pricing.service.js';
+import { OutboxRelay } from '../src/queue/outbox-relay.js';
 
 // At the seeded 1.5 × 4: USD 1.00 sells at MYR 6.00 and USD 2.00 at MYR 12.00.
 const product = (productCode: string, netPriceUsd: string, days: number): NormalisedProduct => ({
@@ -36,6 +37,8 @@ beforeAll(async () => {
   await app.init();
   prisma = app.get(PrismaService);
   pricing = app.get(PricingService);
+  // These tests look at the messages pricing writes, so none may be relayed meanwhile.
+  app.get(OutboxRelay).onApplicationShutdown();
 });
 
 afterAll(async () => {

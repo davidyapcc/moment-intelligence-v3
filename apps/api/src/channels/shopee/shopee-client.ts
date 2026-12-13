@@ -49,7 +49,7 @@ const tokenSchema = z.object({
 const DEFAULT_TIMEOUT_MS = 10_000;
 // DG16: rate limiting answers error_rate_limit (or HTTP 429); error_limit is the daily quota,
 // which resets at 00:00 UTC+8. Both pass, so both are retried with backoff.
-const RETRYABLE_ERRORS = new Set(['error_rate_limit', 'error_limit']);
+export const RETRYABLE_ERRORS = new Set(['error_rate_limit', 'error_limit']);
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVER_ERROR = 500;
 
@@ -65,11 +65,17 @@ export class ShopeeClient {
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
   }
 
-  /** A shop API call with the shop's current access token; resolves with the envelope's `response`. */
-  async shopCall(path: string, request: ShopeeRequest): Promise<unknown> {
-    const accessToken = await withShopToken(this.prisma, 'SHOPEE', this.config.shopId, (refreshToken, signal) =>
-      this.refreshToken(refreshToken, signal),
-    );
+  /** The shop's current access token, refreshed first when it is about to expire. */
+  accessToken(): Promise<string> {
+    return withShopToken(this.prisma, 'SHOPEE', this.config.shopId, (refreshToken, signal) => this.refreshToken(refreshToken, signal));
+  }
+
+  /**
+   * A shop API call; resolves with the envelope's `response`. Pass accessToken() when a failure to get the
+   * token must be told apart from a failure of the call itself.
+   */
+  async shopCall(path: string, request: ShopeeRequest, token?: string): Promise<unknown> {
+    const accessToken = token ?? (await this.accessToken());
     const envelope = await this.send(path, request, { accessToken, shopId: this.config.shopId });
     return envelope.response;
   }
@@ -152,7 +158,11 @@ export class ShopeeClient {
     const code = envelope.success ? envelope.data.error : undefined;
     const isRetryable = status === HTTP_TOO_MANY_REQUESTS || status >= HTTP_SERVER_ERROR || RETRYABLE_ERRORS.has(code ?? '');
     if (code) throw new ShopeeError(`Shopee ${path}: ${code} ${envelope.data?.message ?? ''}`.trim(), isRetryable, code);
-    if (status < 200 || status >= 300) throw new ShopeeError(`Shopee ${path} returned HTTP ${status}`, isRetryable);
+    if (status < 200 || status >= 300) {
+      // A bare 429 is the rate limit too, so it gets the same code.
+      const limit = status === HTTP_TOO_MANY_REQUESTS ? 'error_rate_limit' : undefined;
+      throw new ShopeeError(`Shopee ${path} returned HTTP ${status}`, isRetryable, limit);
+    }
     if (!envelope.success) throw new ShopeeError(`Shopee ${path} sent a body that is not a JSON object`, false);
     return envelope.data;
   }

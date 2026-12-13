@@ -261,6 +261,24 @@ describe('Lazada client and channel over HTTP', () => {
       await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false });
     });
 
+    it('does not retry a create answered with an unexpected body, since the item may exist', async () => {
+      reply('/product/create', ok({ item_id: 555 }));
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false });
+    });
+
+    it('does not retry a create answered with a Lazada-side error, since the item may exist', async () => {
+      reply('/product/create', fail('901', 'ISP'));
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false });
+    });
+
+    it('keeps a create refused by a bare HTTP 429 retryable', async () => {
+      reply('/product/create', { status: 429, body: '' });
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: true });
+    });
+
     it('keeps a rate-limited create retryable, since Lazada refused it before doing anything', async () => {
       reply('/product/create', fail('ApiCallLimit'));
 
