@@ -143,6 +143,29 @@ describe('database constraints', () => {
     );
   });
 
+  it('allows a platform item id once per channel, and many unpublished listings', async () => {
+    const listing = (channel: 'SHOPEE' | 'LAZADA', externalItemId: string | null) =>
+      prisma.listing.create({ data: { channel, title: 'Thailand eSIM', tierNames: ['Data'], externalItemId } });
+    await listing('SHOPEE', '100');
+
+    await expect(listing('SHOPEE', '100')).rejects.toMatchObject(UNIQUE_VIOLATION);
+    await expect(listing('LAZADA', '100')).resolves.toBeDefined();
+    await expect(Promise.all([listing('SHOPEE', null), listing('SHOPEE', null)])).resolves.toHaveLength(2);
+  });
+
+  it('allows a platform SKU id once per channel, and many unpublished variations', async () => {
+    const shopee = await createVariation('SHOPEE');
+    const lazada = await createVariation('LAZADA');
+    const otherShopee = await createVariation('SHOPEE');
+    await prisma.variation.update({ where: { id: shopee.id }, data: { externalSkuId: '200' } });
+
+    await expect(prisma.variation.update({ where: { id: otherShopee.id }, data: { externalSkuId: '200' } })).rejects.toMatchObject(
+      UNIQUE_VIOLATION,
+    );
+    await expect(prisma.variation.update({ where: { id: lazada.id }, data: { externalSkuId: '200' } })).resolves.toBeDefined();
+    expect(otherShopee.externalSkuId).toBeNull();
+  });
+
   it('rejects a settlement entry whose sign does not match its kind', async () => {
     const order = await createOrder();
     const entry = { orderId: order.id, currency: 'USD', source: 'PROVIDER_NET_PRICE' } as const;
