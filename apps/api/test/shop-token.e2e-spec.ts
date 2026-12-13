@@ -59,7 +59,19 @@ describe('withShopToken', () => {
 
     expect(tokens).toEqual(['new-access', 'new-access']);
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(refresh).toHaveBeenCalledWith('old-refresh');
+    expect(refresh).toHaveBeenCalledWith('old-refresh', expect.any(AbortSignal));
+  });
+
+  it('passes the refresh an abort signal for its HTTP call', async () => {
+    await saveCredential(-HOUR_MS);
+    let signal: AbortSignal | undefined;
+
+    await withShopToken(prisma, 'SHOPEE', SHOP, async (_token, given) => {
+      signal = given;
+      return { accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSeconds: 14_400 };
+    });
+
+    expect(signal?.aborted).toBe(false);
   });
 
   it('stores the rotated tokens with the expiry from the response', async () => {

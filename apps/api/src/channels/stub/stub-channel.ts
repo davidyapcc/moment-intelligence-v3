@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { RefundStatus } from '../../generated/prisma/enums.js';
 import type {
@@ -68,6 +68,9 @@ const STUB_SELLER_ID = '200001';
  * published, serves canned orders, settlements and returns, and emits pushes shaped like the
  * platform's with ADR 0007 dedupe keys. Pushes carry an HMAC of the raw body, not the platform's
  * real signing (DAV-17, DAV-18).
+ *
+ * shortcut: state lives in memory only, so after a restart ids stored in the database (a published
+ * item, an order) are unknown to the stub; persist it if local runs need to survive restarts.
  */
 export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed, ReturnFeed {
   /** Published listings by externalItemId, with prices as last set. */
@@ -77,7 +80,6 @@ export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed,
   private readonly orders = new Map<string, ChannelOrder>();
   private readonly settlements = new Map<string, ChannelSettlementEntry[]>();
   private readonly returns = new Map<string, ChannelReturn>();
-  private seq = 0;
   private queuedError?: Error;
 
   constructor(
@@ -280,8 +282,9 @@ export class StubChannel implements ListingPublisher, OrderFeed, SettlementFeed,
     return createHmac('sha256', this.pushSecret).update(rawBody).digest('hex');
   }
 
+  // Random, so ids never repeat across restarts while the database keeps the old ones.
   private nextId(kind: string): string {
-    return `${this.channel}-${kind}-${++this.seq}`;
+    return `${this.channel}-${kind}-${randomUUID()}`;
   }
 
   private publishedItem(externalItemId: string): ListingDraft & { externalItemId: string } {

@@ -9,11 +9,14 @@ export interface RefreshedToken {
   expiresInSeconds: number;
 }
 
-export type RefreshShopToken = (refreshToken: string) => Promise<RefreshedToken>;
+/** Pass `signal` to the HTTP call: it aborts before the transaction holding the lock times out. */
+export type RefreshShopToken = (refreshToken: string, signal: AbortSignal) => Promise<RefreshedToken>;
 
 /** Refresh this long before expiry, so a token is not used in its last minutes. */
 const REFRESH_MARGIN_MS = 5 * 60_000;
-// The refresh call runs inside the transaction holding the row lock.
+// The refresh call runs inside the transaction holding the row lock. It must end before the
+// transaction does, or the lock is released while the single-use refresh token is still in flight.
+const REFRESH_CALL_TIMEOUT_MS = 20_000;
 const REFRESH_TRANSACTION_TIMEOUT_MS = 30_000;
 
 /**
@@ -41,7 +44,7 @@ export async function withShopToken(
       if (!locked) throw new Error(`No ${channel} credential for shop ${shopId}; authorize the shop first`);
       if (!expiresSoon(locked.accessTokenExpiresAt)) return locked.accessToken;
 
-      const token = await refresh(locked.refreshToken);
+      const token = await refresh(locked.refreshToken, AbortSignal.timeout(REFRESH_CALL_TIMEOUT_MS));
       await tx.channelCredential.update({
         where: { id: locked.id },
         data: {

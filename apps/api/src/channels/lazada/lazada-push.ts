@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import type { ParsedPush } from '../channel-adapters.js';
 
-// Lazada push envelope (docs/research/lazada-open-platform.md, Push). Ids come as strings or numbers.
-const id = z.union([z.string().min(1), z.number()]).transform(String);
+// Lazada push envelope (docs/research/lazada-open-platform.md, Push). Ids come as strings or numbers;
+// int() refuses numbers past 2^53, which JSON.parse has already rounded and would merge two ids.
+const id = z.union([z.string().min(1), z.number().int()]).transform(String);
 
 const envelopeSchema = z.object({ message_type: z.number().int(), seller_id: id, timestamp: z.number(), data: z.unknown() });
 

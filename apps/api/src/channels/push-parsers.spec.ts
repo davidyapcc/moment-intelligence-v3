@@ -17,6 +17,16 @@ describe('parseShopeePush', () => {
     expect(parseShopeePush(body(push))).toEqual({ kind: 'RETURN', externalId: 'R1', dedupeKey: '29:R1:status:ACCEPTED:1700000000' });
   });
 
+  it('keys a return push with several updates by all of them, so none is dropped as a duplicate', () => {
+    const updated_values = [
+      { update_field: 'status', old_value: 'REQUESTED', new_value: 'ACCEPTED', update_time: 1700000000 },
+      { update_field: 'refund_amount', old_value: 20, new_value: 19.2, update_time: 1700000000 },
+    ];
+    const push = { data: { order_sn: '2212AB', return_sn: 'R1', updated_values }, shop_id: 7, code: 29, timestamp: 1700000001 };
+
+    expect(parseShopeePush(body(push)).dedupeKey).toBe('29:R1:status:ACCEPTED:1700000000,refund_amount:19.2:1700000000');
+  });
+
   it('marks other pushes, such as an expiring authorization, as OTHER', () => {
     expect(parseShopeePush(body({ data: {}, shop_id: 7, code: 12, timestamp: 1700000001 }))).toEqual({
       kind: 'OTHER',
@@ -62,5 +72,13 @@ describe('parseLazadaPush', () => {
 
   it('throws on a body of the wrong shape', () => {
     expect(() => parseLazadaPush(body({ seller_id: '55', message_type: 0, data: {}, timestamp: 1 }))).toThrow();
+  });
+
+  it('refuses a numeric id too large to be exact, instead of merging it with its neighbour', () => {
+    const rawBody = Buffer.from(
+      '{"seller_id":"55","message_type":0,"timestamp":1,"data":{"order_status":"pending","trade_order_id":"1","trade_order_line_id":9007199254740993,"status_update_time":1}}',
+    );
+
+    expect(() => parseLazadaPush(rawBody)).toThrow();
   });
 });
