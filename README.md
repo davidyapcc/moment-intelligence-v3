@@ -225,6 +225,7 @@ With `CHANNEL_MODE=stub` the published items live in the app's memory: after a r
 | `GET /admin/esims?status=FAILED` | eSIMs in one status (500 at most, flagged then newest), with the provider's error and any `flaggedReason` (admin key). |
 | `POST /webhooks/provider` | The provider's webhooks: checks the signature (401), else always `{"code":"0000","msg":"success"}`. |
 | `GET /orders/:orderNo/esims?email=` | A website buyer's eSIMs with their LPA string once issued; refunded ones are hidden. 404 for a wrong email. |
+| `POST /orders/:orderNo/refunds` | A website buyer asks to refund some of their eSIMs (see [Refunds](#refunds)). |
 
 Every 10 minutes a poll also fetches the orders each marketplace updated in the last hour, so a lost push is not a lost order, and retries every pushed order that has not synced yet, however old. A line whose seller SKU matches no variation stops the whole order: the reason is on the `InboundEvent` (or in the log) until an admin fixes it. With `PROVIDER_MODE=stub` no provider webhook arrives by itself, so eSIMs stay `PURCHASING`.
 
@@ -237,6 +238,42 @@ Every 10 minutes a poll also fetches the orders each marketplace updated in the 
 An order-created event issues or fails one eSIM; a failure is never retried automatically. A success that arrives late is always recorded on its purchase, and an eSIM that needs a person (issued after a refund, or bought twice) gets a `flaggedReason`. Profile and order status events only update the mirrored statuses, and only forwards in the provider's time.
 
 A worker then delivers each issued eSIM, at least once: it sends (a log line on every channel, as no mail or chat API exists), tells Lazada the unit was delivered, then marks it `DELIVERED`. Delivery is retried for about 40 minutes; a channel refusal a retry cannot fix stops at once, and the eSIM stays `ISSUED`.
+
+## Refunds
+
+([ADR 0015](docs/adr/0015-refunds.md)) A refund covers one or more eSIMs of one order. It keeps what the **buyer** got back (`buyerRefundMyr`) apart from what the **provider** credited us (`providerCreditUsd`, per eSIM). It is `REQUESTED`, `APPROVED` or `REJECTED`:
+
+- While `REQUESTED` nothing changes: delivery goes on.
+- At `APPROVED` each eSIM becomes `REFUNDED`. It is not bought, delivered or shown again, and an approved refund ignores later platform changes. If the provider issues it anyway, it is stored, not delivered, and flagged.
+- `REJECTED` leaves the eSIMs as they were; they can be refunded again. An eSIM is in at most one refund that is not rejected.
+
+| Where it starts | How |
+|---|---|
+| Website | `POST /orders/:orderNo/refunds` `{ "email", "esimIds" }`. 201 `REQUESTED`; 404 alike for a wrong email, unknown order or foreign eSIM; 409 if an eSIM is refunded or waiting; 400 for an empty list. An admin approves or rejects. |
+| Shopee, Lazada return | The return push is stored and becomes a job that fetches the return and applies what it now says, so repeats and reordering are harmless. Lazada names each unit; Shopee only the model and a quantity, so the least-used eSIMs are taken first and the picks stay. |
+| Shopee cancellation after payment | Order intake records an approved refund of every eSIM not yet refunded (`CANCEL-{order_sn}`). Lazada cancellations arrive as returns. |
+
+A return that beats its order, or names a unit an undecided return still holds, is retried for about an hour. One whose quantity, SKU or line ids cannot be matched records nothing: the reason is on the `InboundEvent` and in the log.
+
+| Admin route | What it does |
+|---|---|
+| `GET /admin/refunds?status=&awaitingCredit=true` | Refunds (newest 500) with each eSIM's cost, credit, flag and usage (`NOT_INSTALLED`, `IN_USE`, `UNKNOWN`). |
+| `POST /admin/refunds/:id/approve` | Website only. `{ "buyerRefundMyr": "5.00" }` for a used eSIM; without it, the eSIMs' unit prices. Never more. |
+| `POST /admin/refunds/:id/reject` | Website only. |
+| `POST /admin/refunds/sync` | `{ "channel", "externalRefundId" }`: fetches one marketplace return by hand. |
+| `PUT /admin/refund-items/:id/provider-credit` | `{ "creditUsd": "1.20" }`, from 0 to the eSIM's cost. Recording it again corrects it. |
+
+The provider has no refund API: an admin asks its support team, then records the credit. The three cases in the brief differ only in the amounts: before activation the buyer gets the unit price and the provider usually credits the cost; after use both are smaller, possibly 0; a partial refund names some of the eSIMs and the rest stay active.
+
+A website approval writes a `BUYER_REFUND` settlement entry, and each credit writes the eSIM's one `PROVIDER_CREDIT` entry. Marketplace buyer refunds are left to the channel's settlement figures, so they are not counted twice.
+
+**Accepted gaps.**
+
+- There is no poll for returns: one whose push is lost is unseen until an admin syncs it.
+- A refund approved between the delivery worker's status check and its send still delivers that QR once. The eSIM is hidden everywhere afterwards.
+- A refunded eSIM that was in use keeps working until it expires: `order/terminate` is not called, as only some card types support it. It is the next step.
+- The website refund request has no rate limit, like `POST /orders`.
+- If a fetch of a return is overtaken by a later one, a rejected return can show `REQUESTED` until the next push or sync.
 
 ## Schema
 

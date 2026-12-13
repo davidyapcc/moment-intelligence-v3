@@ -15,6 +15,7 @@ const RETRY_DELAY_MS = 5_000;
 /** Outbox message types and what each carries (ADR 0003). */
 export interface OutboxPayloads {
   'fetch-order': { channel: MarketplaceChannel; externalOrderId: string; inboundEventId: number };
+  'fetch-return': { channel: MarketplaceChannel; externalRefundId: string; inboundEventId: number };
   'buy-esim': { esimId: number };
   'deliver-esim': { esimId: number };
   [PUBLISH_LISTING]: { listingId: number };
@@ -33,6 +34,8 @@ const LISTING_JOB: JobsOptions = { attempts: 8, backoff: { type: 'exponential', 
 export const OUTBOX_ROUTES: Record<OutboxType, { queue?: string; job: JobsOptions }> = {
   // The 10-minute poll is the backstop once these attempts run out.
   'fetch-order': { queue: ORDERS_QUEUE, job: { attempts: 5, backoff: { type: 'exponential', delay: RETRY_DELAY_MS } } },
+  // 30 s doubling, about an hour: time for the order poll to bring in an order the return beat here.
+  'fetch-return': { queue: ORDERS_QUEUE, job: { attempts: 8, backoff: { type: 'exponential', delay: 30_000 } } },
   // Giving up would strand the eSIM, and failing it could buy twice later, so it retries for about
   // a week with the same idempotency key (the worker caps the delay).
   'buy-esim': { queue: PURCHASES_QUEUE, job: { attempts: 1_000, backoff: { type: 'custom', delay: RETRY_DELAY_MS } } },

@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { Channel } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { writeOutbox } from '../queue/outbox.js';
+import { recordCancellation } from '../refunds/refund-records.js';
 
 /** One sighting of an order, already mapped to our variations. */
 export interface IncomingOrder {
@@ -12,6 +13,8 @@ export interface IncomingOrder {
   channelStatus: string | null;
   /** Paid: eSIMs may be bought. */
   isReady: boolean;
+  /** A Shopee order cancelled after it has eSIMs is a refund (ADR 0015). */
+  isCancelled?: boolean;
   placedAt: Date;
   buyer?: { name: string; email: string };
   /** Ignored once the order has eSIMs. */
@@ -21,12 +24,15 @@ export interface IncomingOrder {
 /** The one place orders are written, whether they came by request, push or poll (ADR 0012). */
 @Injectable()
 export class OrderIntake {
+  private readonly logger = new Logger(OrderIntake.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   /**
    * Stores the order once per (channel, external order id). The first sighting that is ready
    * creates one eSIM per unit, each with its outbox message, in the same transaction. Until then
-   * the items follow the latest sighting, so units dropped before payment are never bought.
+   * the items follow the latest sighting, so units dropped before payment are never bought. A Shopee
+   * order cancelled once it has eSIMs is refunded here, as its cancellation carries no return.
    */
   async record(order: IncomingOrder): Promise<{ isNew: boolean }> {
     const { channel, externalOrderId, channelStatus } = order;
@@ -48,10 +54,15 @@ export class OrderIntake {
       });
       // Holds the row until commit, so two sightings at once cannot both create its eSIMs.
       const [{ id }] = await tx.$queryRaw<[{ id: number }]>`
-        SELECT id FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR UPDATE`;
+        SELECT id FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR NO KEY UPDATE`;
       if (count === 0) await tx.order.update({ where: { id }, data: { channelStatus } });
 
       const hasEsims = (await tx.esim.count({ where: { orderItem: { orderId: id } } })) > 0;
+      // Shopee only: Lazada's cancellations also arrive as returns, and would be refunded twice.
+      if (hasEsims && order.isCancelled && channel === 'SHOPEE') {
+        const refunded = await recordCancellation(tx, id, externalOrderId);
+        if (refunded > 0) this.logger.warn(`Shopee order ${externalOrderId} was cancelled: refunded its ${refunded} eSIMs`);
+      }
       if (!hasEsims && order.lines.length > 0) {
         await tx.orderItem.deleteMany({ where: { orderId: id } });
         await tx.orderItem.createMany({ data: order.lines.map((line) => ({ ...line, orderId: id })) });

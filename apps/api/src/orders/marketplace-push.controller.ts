@@ -17,7 +17,7 @@ import { writeOutbox } from '../queue/outbox.js';
 
 /**
  * Where Shopee and Lazada push. It only stores the message and queues the work, so the reply
- * beats Lazada's 500 ms; the order is fetched by a worker (ADR 0012).
+ * beats Lazada's 500 ms; the order or return is fetched by a worker (ADR 0012, 0015).
  */
 @Controller('webhooks')
 export class MarketplacePushController {
@@ -64,9 +64,10 @@ export class MarketplacePushController {
             processedAt: kind === 'OTHER' ? new Date() : null,
           },
         });
-        // RETURN pushes are only stored here; refunds are DAV-13's.
         if (kind === 'ORDER') {
           await writeOutbox(tx, 'fetch-order', [{ channel, externalOrderId: externalId, inboundEventId: event.id }]);
+        } else if (kind === 'RETURN') {
+          await writeOutbox(tx, 'fetch-return', [{ channel, externalRefundId: externalId, inboundEventId: event.id }]);
         }
       });
     } catch (error) {
