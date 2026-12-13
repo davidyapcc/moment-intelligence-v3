@@ -1,6 +1,6 @@
 # Shopee Open Platform v2 (MY): facts for the channel client
 
-Researched 2026-12-13 from open.shopee.com (read through the site's own JSON doc endpoints, because the pages are rendered client-side). Short names:
+Researched 2026-12-13 from open.shopee.com, and checked again for DAV-17 against each API page (methods, field names) (read through the site's own JSON doc endpoints, because the pages are rendered client-side). Short names:
 
 - DG16 = https://open.shopee.com/developer-guide/16 (API calls, updated 2025-11-21)
 - DG18 = https://open.shopee.com/developer-guide/18 (Push, updated 2023-01-16, stale on returns)
@@ -26,6 +26,7 @@ Researched 2026-12-13 from open.shopee.com (read through the site's own JSON doc
 - `POST /api/v2/auth/token/get` `{code, partner_id, shop_id}` → `access_token`, `refresh_token`, `expire_in` (seconds).
 - Lifetimes: access token 4 h (`expire_in` 14400); refresh token 30 days; seller authorization at most 365 days. The previous access token stays valid 5 minutes after a new one is issued.
 - `POST /api/v2/auth/access_token/get` `{refresh_token, partner_id, shop_id}` returns a **new refresh token**, which must be used next time. DG20 says each refresh token is single-use; FAQ #144 (https://open.shopee.com/faq?categoryId=2017) says the old one keeps returning the same new token for 4 h. Design for single-use.
+- `partner_id` and `shop_id` are int64 in the JSON body. Both token endpoints answer at the top level (`access_token`, `refresh_token`, `expire_in`), not under `response`. Their doc names are `v2.public.get_access_token` and `v2.public.refresh_access_token`.
 - Hosts: production `https://partner.shopeemobile.com`; sandbox `https://openplatform.sandbox.test-stable.shopee.sg` (developer-guide/644). API pages list a different `partner.test-stable.shopeemobile.com` test URL.
 
 ## Push (DG18, https://open.shopee.com/push-mechanism/1)
@@ -38,11 +39,12 @@ Researched 2026-12-13 from open.shopee.com (read through the site's own JSON doc
 ## Listing with variations
 
 - `POST /api/v2/product/add_item` required: `original_price`, `description`, `weight` (kg), `item_name`, `logistic_info[{logistic_id, enabled, …}]`, `category_id` (leaf), `image.image_id_list[]`. Optional: `item_status`, `dimension`, `attribute_list` (mandatory attributes from `get_attribute_tree` still required), `brand {brand_id 0 = No Brand}`, `pre_order`, `item_sku`, `seller_stock`.
-- Images are mandatory (developer-guide/211): upload first with multipart `POST /api/v2/media_space/upload_image` (`scene=normal`, JPG/PNG ≤10 MB) → `image_id`.
+- Images are mandatory (developer-guide/211): upload first with multipart `POST /api/v2/media_space/upload_image` (file field `image`, `scene=normal`, JPG/PNG ≤10 MB) → `response.image_info.image_id`. It is signed as a public API (no access_token or shop_id).
+- `brand` is optional, but when sent needs both `brand_id` and `original_brand_name` ("No Brand" for id 0). `dimension` is `{package_length, package_width, package_height}` in whole cm.
 - No virtual-goods or non-physical option was found; `logistic_info` and `weight` stay required.
-- `POST /api/v2/product/init_tier_variation` `{item_id, standardise_tier_variation[], model[{tier_index[], original_price, seller_stock[{stock}], model_sku}]}`. **`tier_variation` was deprecated on 2025-09-12** in favour of `standardise_tier_variation`; custom tiers use `variation_id 0` + `variation_name` and `variation_option_id 0` + `variation_option_name` (FAQ #288). Developer guides 211 and 219 still show the old shape. Wait about 5 s after add_item; read model ids with `get_model_list`.
-- `update_tier_variation` changes options without changing the tier structure; `add_model`, `delete_model`.
-- `POST /api/v2/product/update_price` `{item_id, price_list[{model_id, original_price}]}`, 1 to 50 entries, one item per call.
+- `POST /api/v2/product/init_tier_variation` `{item_id, standardise_tier_variation[], model[{tier_index[], original_price, seller_stock[{stock}], model_sku}]}`. **`tier_variation` was deprecated on 2025-09-12** in favour of `standardise_tier_variation`; custom tiers use `variation_id 0` + `variation_name` and `variation_option_id 0` + `variation_option_name` (FAQ #288). Developer guides 211 and 219 still show the old shape. Wait about 5 s after add_item. The response already returns each model's `model_id`; `GET get_model_list?item_id` returns `standardise_tier_variation` and `model[{model_id, model_sku, tier_index}]`.
+- `update_tier_variation` `{item_id, standardise_tier_variation, model_list[{model_id, tier_index}]}` adds, removes, reorders or renames options but cannot change the number of tiers; `model_list` moves each kept model to its new index (FAQ #105, developer-guide/219). `add_model {item_id, model_list[]}`; `delete_model {item_id, model_id}`, one per call; Shopee refuses to delete every model.
+- `POST /api/v2/product/update_price` `{item_id, price_list[{model_id, original_price}]}`, 1 to 50 entries, one item per call; the response lists `success_list` and `failure_list[{model_id, failed_reason}]`.
 
 ## Limits
 
@@ -52,19 +54,20 @@ Researched 2026-12-13 from open.shopee.com (read through the site's own JSON doc
 
 ## Orders
 
-- `get_order_list`: `time_range_field`, `time_from`, `time_to` (≤ 15 days), `page_size`, `cursor`, `order_status`.
-- `get_order_detail`: `order_sn_list` (≤ 50); many fields only with `response_optional_fields`. `item_list[]`: `item_id`, `item_sku`, `model_id`, `model_sku`, `model_quantity_purchased`, `model_original_price`, `model_discounted_price` (0 for bundle deals), `order_item_id`.
+- `GET get_order_list`: `time_range_field` (`create_time` or `update_time`), `time_from`, `time_to` (≤ 15 days), `page_size` (≤ 100), `cursor`, `order_status` → `order_list[{order_sn}]`, `more`, `next_cursor`.
+- `GET get_order_detail`: `order_sn_list` and `response_optional_fields` comma-joined (≤ 50 orders); `item_list` is an optional field. PENDING is returned only with `request_order_status_pending=true`. `item_list[]`: `item_id`, `item_sku`, `model_id`, `model_sku`, `model_quantity_purchased`, `model_original_price`, `model_discounted_price` (0 for bundle deals), `order_item_id`, `line_item_id` (2026-07: unique per line even in a bundle deal, where `order_item_id` may repeat).
 - Statuses (https://open.shopee.com/developer-guide/31): UNPAID, PENDING, READY_TO_SHIP, PROCESSED, RETRY_SHIP, SHIPPED, TO_CONFIRM_RECEIVE, IN_CANCEL, CANCELLED, TO_RETURN, COMPLETED. The list filter also accepts INVOICE_PENDING.
 
-## Money received: `POST /api/v2/payment/get_escrow_detail {order_sn}`
+## Money received: `GET /api/v2/payment/get_escrow_detail?order_sn`
 
 - `order_income` includes `escrow_amount`, `buyer_total_amount`, `commission_fee`, `service_fee`, `seller_transaction_fee`, `seller_discount`, `voucher_from_seller`, `actual_shipping_fee`, `seller_return_refund`, `order_adjustment[]`, `escrow_amount_after_adjustment`, `items[]`, and about 40 other terms. The API page documents a reconciliation formula for `escrow_amount` over all of them.
-- `escrow_amount` "will change before order is completed". Released payouts: `v2.payment.get_escrow_list` (`order_sn`, `payout_amount`, `escrow_release_time`); `v2.payment.get_income_detail` (2025-10) splits Released vs Pending.
+- The fees are positive amounts that the `escrow_amount` formula subtracts (`… - seller_transaction_fee - service_fee - commission_fee - …`). The sign of `seller_return_refund` (added in the formula) is undocumented.
+- `escrow_amount` "will change before order is completed". No escrow-detail field says whether it was released. Released payouts: `GET v2.payment.get_escrow_list` (`release_time_from`, `release_time_to`, `page_size` ≤ 100, `page_no`) → `escrow_list[{order_sn, payout_amount, escrow_release_time}]`, `more`; it cannot be searched by order. `v2.payment.get_income_detail` (2025-10) splits Released vs Pending, but its own doc contradicts itself on field names.
 
 ## Returns
 
-- `get_return_list`; `POST /api/v2/returns/get_return_detail {return_sn}` → `refund_amount`, `status`, `item[{item_id, model_id, variation_sku, refund_amount}]`, `return_solution` (0 return and refund, 1 refund only). One order can have several returns (https://open.shopee.com/developer-guide/227).
-- Statuses: REQUESTED, ACCEPTED, CANCELLED, JUDGING, CLOSED, PROCESSING, SELLER_DISPUTE.
+- `get_return_list`; `GET /api/v2/returns/get_return_detail?return_sn` → `order_sn`, `refund_amount`, `status`, `item[{item_id, model_id, item_sku, variation_sku, amount, item_price, refund_amount}]`, `return_solution` (0 return and refund, 1 refund only). `item[].refund_amount` is sent only to shops whitelisted for partial-quantity returns; the docs never say `amount` is the quantity or whether `item_price` is per unit. One order can have several returns (https://open.shopee.com/developer-guide/227).
+- Statuses: REQUESTED, ACCEPTED, CANCELLED, JUDGING, CLOSED, PROCESSING, SELLER_DISPUTE. From the status-flow diagram in developer-guide/227: every refund path ends in ACCEPTED; CLOSED is an agent closing the request with no refund; CANCELLED is the buyer withdrawing (or missing the shipping deadline); PROCESSING is a return under way; JUDGING and SELLER_DISPUTE are disputes. No status says the refund was paid out.
 
 ## Errors and rate limits (DG16)
 

@@ -17,8 +17,8 @@ describe('listing defaults', () => {
   });
 
   it('rejects a missing image reference', () => {
-    const { imageId: _, ...withoutImage } = LISTING_DEFAULTS.SHOPEE;
+    const { imagePath: _, ...withoutImage } = LISTING_DEFAULTS.SHOPEE;
 
-    expect(() => parseListingDefaults({ SHOPEE: withoutImage, LAZADA: LISTING_DEFAULTS.LAZADA })).toThrow(/imageId/);
+    expect(() => parseListingDefaults({ SHOPEE: withoutImage, LAZADA: LISTING_DEFAULTS.LAZADA })).toThrow(/imagePath/);
   });
 });

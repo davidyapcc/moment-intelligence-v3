@@ -24,8 +24,8 @@ const shopeeDefaultsSchema = z.object({
   /** logistic_id enabled on every item; Shopee has no virtual-goods option. */
   logisticId: z.number().int().positive(),
   package: packageSchema,
-  /** image_id from media_space/upload_image. */
-  imageId: z.string().min(1),
+  /** JPG/PNG (<= 10 MB) uploaded once per process with media_space/upload_image; relative to the api folder. */
+  imagePath: z.string().min(1),
 });
 
 const lazadaDefaultsSchema = z.object({
@@ -53,10 +53,10 @@ export function parseListingDefaults(source: Record<MarketplaceChannel, unknown>
 const ESIM_PACKAGE = { weightKg: 0.01, lengthCm: 10, widthCm: 10, heightCm: 1 };
 
 // shortcut: placeholder ids, no real shop exists; take the real ones from the seller's account
-// (category and brand lists, enabled logistics, an uploaded image) and move them to env or the
+// (category and brand lists, enabled logistics, a product image) and move them to env or the
 // database when a shop is connected.
 export const LISTING_DEFAULTS: ListingDefaults = parseListingDefaults({
-  SHOPEE: { categoryId: 100001, brandId: 0, logisticId: 100001, package: ESIM_PACKAGE, imageId: 'placeholder-image-id' },
+  SHOPEE: { categoryId: 100001, brandId: 0, logisticId: 100001, package: ESIM_PACKAGE, imagePath: 'assets/shopee-listing.png' },
   LAZADA: {
     categoryId: 100001,
     brandId: 0,
