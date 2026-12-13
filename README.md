@@ -50,6 +50,10 @@ Every variable is listed in [.env.example](.env.example) and checked with zod at
 
 Admin routes use `@UseGuards(AdminApiKeyGuard)` and expect the `x-admin-api-key` header to equal `ADMIN_API_KEY`.
 
+## Provider
+
+Inject `PROVIDER_CLIENT` for `createOrder` (returns the provider `orderNo`) and `findOrders`. `PROVIDER_MODE=http` calls `PROVIDER_BASE_URL`, caching the token and replacing it on expiry or code `2003`/`2004`; `PROVIDER_MODE=stub` (the default in `.env.example`, since the provider has no sandbox) is an in-memory provider that also builds signed order-created webhooks. Failures are a `ProviderError` whose `retryable` says whether to retry with the same idempotency key. `verifyWebhook(body, PROVIDER_WEBHOOK_SECRET)` checks a webhook's signature; arrays are signed with index paths ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
+
 ## Async work
 
 Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). The BullMQ connection, the relay loop and the `OutboxMessage` table exist; the relay starts moving rows, and job types appear, with the first slice that writes them (DAV-10).
