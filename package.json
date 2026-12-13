@@ -9,6 +9,8 @@
     "db:up": "docker compose up -d --wait",
     "db:migrate": "pnpm --filter api db:migrate",
     "db:seed": "pnpm build && pnpm --filter api db:seed",
+    "listings:print": "pnpm build && pnpm --filter api listings:print",
+    "listings:generate": "pnpm build && pnpm --filter api listings:generate",
     "dev": "pnpm --filter api start:dev",
     "build": "pnpm --filter api build",
     "test": "pnpm --filter api test"
