@@ -1,13 +1,9 @@
+import { checkListing, LISTING_LIMITS } from '../../listings/listing-limits.js';
 import type { ListingDraft, PriceUpdate } from '../channel-adapters.js';
 import type { LazadaListingDefaults } from '../listing-defaults.js';
 import { LazadaError } from './lazada-client.js';
 
-// Lazada's custom sales attribute limits (DOC 120259, ADR 0008) and the brief's 60 variations.
-const MAX_TIERS = 2;
-const MAX_VALUES_PER_TIER = 50;
-const MAX_VARIATIONS = 60;
-const MAX_TIER_NAME_LENGTH = 15;
-const MAX_TIER_VALUE_LENGTH = 20;
+// Checks only Lazada needs on top of LISTING_LIMITS.LAZADA (ADR 0008): DOC 120949 and DOC 120259.
 const MAX_TITLE_LENGTH = 255;
 const FORBIDDEN_CHARACTERS = /["^~<>|]/;
 const PRICE = /^\d+(\.\d{1,2})?$/;
@@ -18,37 +14,24 @@ export const PRICE_BATCH_SIZE = 20;
 
 /** Refuses a listing Lazada would reject, before any call is made. Throws a permanent LazadaError. */
 export function checkLazadaListing(listing: ListingDraft): void {
-  const problems = listingProblems(listing);
+  const problems = [...checkListing(listing, [], LISTING_LIMITS.LAZADA), ...lazadaOnlyProblems(listing)];
   if (problems.length > 0) {
     throw new LazadaError(`Listing "${listing.title}" breaks Lazada's limits: ${problems.join('; ')}`, false, 'LISTING_LIMITS');
   }
 }
 
-function listingProblems({ title, tierNames, variations }: ListingDraft): string[] {
+function lazadaOnlyProblems({ title, tierNames, variations }: ListingDraft): string[] {
   const problems: string[] = [];
   if (title.trim() === '' || title.length > MAX_TITLE_LENGTH) problems.push(`title must be 1-${MAX_TITLE_LENGTH} characters`);
-  if (tierNames.length < 1 || tierNames.length > MAX_TIERS) problems.push(`needs 1-${MAX_TIERS} tiers, has ${tierNames.length}`);
   if (new Set(tierNames).size !== tierNames.length) problems.push('tier names repeat');
-  if (variations.length < 1 || variations.length > MAX_VARIATIONS) {
-    problems.push(`needs 1-${MAX_VARIATIONS} variations, has ${variations.length}`);
+  for (const text of new Set([...tierNames, ...variations.flatMap((v) => v.tierValues)])) {
+    if (text.trim() === '') problems.push('a tier name or value is empty');
+    if (FORBIDDEN_CHARACTERS.test(text)) problems.push(`"${text}" contains one of " ^ ~ < > |`);
   }
-
-  for (const name of tierNames) problems.push(...textProblems('tier name', name, MAX_TIER_NAME_LENGTH));
-  tierNames.forEach((name, tier) => {
-    const values = new Set(variations.map((v) => v.tierValues[tier] ?? ''));
-    if (values.size > MAX_VALUES_PER_TIER) problems.push(`tier "${name}" has ${values.size} values, at most ${MAX_VALUES_PER_TIER}`);
-    for (const value of values) problems.push(...textProblems(`"${name}" value`, value, MAX_TIER_VALUE_LENGTH));
-  });
-
-  const combinations = new Set<string>();
   const sellerSkus = new Set<string>();
   for (const v of variations) {
-    if (v.tierValues.length !== tierNames.length) problems.push(`${v.sellerSku} has ${v.tierValues.length} tier values for ${tierNames.length} tiers`);
     if (!isPrice(v.priceMyr)) problems.push(`${v.sellerSku} has price "${v.priceMyr}"`);
-    const combination = JSON.stringify(v.tierValues);
-    if (combinations.has(combination)) problems.push(`two variations are ${v.tierValues.join(' / ')}`);
     if (sellerSkus.has(v.sellerSku)) problems.push(`seller SKU ${v.sellerSku} repeats`);
-    combinations.add(combination);
     sellerSkus.add(v.sellerSku);
   }
   return problems;
@@ -64,16 +47,10 @@ function isPrice(value: string): boolean {
   return PRICE.test(value) && Number(value) > 0;
 }
 
-function textProblems(what: string, text: string, maxLength: number): string[] {
-  const problems: string[] = [];
-  if (text.trim() === '' || text.length > maxLength) problems.push(`${what} "${text}" must be 1-${maxLength} characters`);
-  if (FORBIDDEN_CHARACTERS.test(text)) problems.push(`${what} "${text}" contains one of " ^ ~ < > |`);
-  return problems;
-}
-
 /**
  * The JSON `payload` of /product/create, or of /product/update when `skuIds` (by SellerSku) holds
- * the ids of SKUs already on the item. Custom variations, one saleProp per SKU (DOC 120949).
+ * the ids of SKUs already on the item. Custom variations, one saleProp per SKU (DOC 120949). An
+ * update that adds SKUs names one already on the item as `AssociatedSku` (DOC 120259, UpdateProduct CASE1).
  */
 export function productPayload(listing: ListingDraft, defaults: LazadaListingDefaults, skuIds?: Map<string, string>): string {
   const { package: pkg } = defaults;
@@ -91,8 +68,11 @@ export function productPayload(listing: ListingDraft, defaults: LazadaListingDef
       saleProp: Object.fromEntries(listing.tierNames.map((name, tier) => [name, v.tierValues[tier]])),
     };
   });
+  const isAddingSkus = skuIds !== undefined && listing.variations.some((v) => !skuIds.has(v.sellerSku));
+  const associatedSku = isAddingSkus ? skuIds.keys().next().value : undefined;
   const product = {
     ...(listing.externalItemId !== null && { ItemId: listing.externalItemId }),
+    ...(associatedSku !== undefined && { AssociatedSku: associatedSku }),
     PrimaryCategory: defaults.categoryId,
     Images: { Image: [defaults.imageUrl] },
     Attributes: { name: listing.title, description: listing.description, brand_id: defaults.brandId },
@@ -102,14 +82,12 @@ export function productPayload(listing: ListingDraft, defaults: LazadaListingDef
   return JSON.stringify({ Request: { Product: product } });
 }
 
-/** The /product/sku/remove payload: the item, its variation names and the SKUs to drop. */
-export function removeSkusPayload(listing: ListingDraft & { externalItemId: string }, skuIds: string[]): string {
-  const product = {
-    ItemId: listing.externalItemId,
-    variation: variationBlock(listing),
-    Skus: { Sku: skuIds.map((SkuId) => ({ SkuId })) },
-  };
-  return JSON.stringify({ Request: { Product: product } });
+/**
+ * The /product/sku/remove payload: the item and the SKUs to drop. No `variation` block: there it
+ * names sales attributes to delete, not the SKUs' (DOC 120259, RemoveSKU).
+ */
+export function removeSkusPayload(externalItemId: string, skuIds: string[]): string {
+  return JSON.stringify({ Request: { Product: { ItemId: externalItemId, Skus: { Sku: skuIds.map((SkuId) => ({ SkuId })) } } } });
 }
 
 /** /product/price_quantity/update payloads, at most PRICE_BATCH_SIZE SKUs each. */

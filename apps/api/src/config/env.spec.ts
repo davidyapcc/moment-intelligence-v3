@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parseEnv as parseDotenv } from 'node:util';
 import { parseEnv } from './env.js';
 
 const VALID = {
@@ -28,5 +30,11 @@ describe('parseEnv', () => {
     expect(parseEnv(VALID).CHANNEL_MODE).toBe('stub');
     expect(() => parseEnv({ ...VALID, CHANNEL_MODE: 'http' })).toThrow(/Required when CHANNEL_MODE=http[\s\S]*LAZADA_SELLER_ID/);
     expect(parseEnv({ ...VALID, CHANNEL_MODE: 'http', LAZADA_SELLER_ID: '2002' }).LAZADA_SELLER_ID).toBe('2002');
+  });
+
+  it('accepts .env.example as shipped, so a fresh copy starts', () => {
+    const example = parseDotenv(readFileSync(new URL('../../../../.env.example', import.meta.url), 'utf8'));
+
+    expect(() => parseEnv(example)).not.toThrow();
   });
 });

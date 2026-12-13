@@ -86,12 +86,26 @@ export class LazadaChannel implements ListingPublisher, OrderFeed, SettlementFee
     const token = await this.accessToken();
     const { externalItemId } = listing;
     if (externalItemId === null) {
-      const body = await this.client.call('POST', '/product/create', { payload: productPayload(listing, this.defaults) }, token);
+      const body = await this.create(listing, token);
       const created = parseLazada(createdSchema, body.data, '/product/create');
       const skuIds = new Map(created.sku_list.map((s) => [s.seller_sku, s.sku_id]));
       return publishedIds(listing, created.item_id, skuIds);
     }
     return this.update({ ...listing, externalItemId }, token);
+  }
+
+  /**
+   * A create whose outcome is unknown (timeout, 5xx, garbled reply: retryable but with no Lazada
+   * code) may have made the item, so it is not retried blindly: a second item, or a SellerSku clash
+   * leaving an item we never stored, would follow. Rate limits carry a code and stay retryable.
+   */
+  private async create(listing: ListingDraft, token: string): Promise<Record<string, unknown>> {
+    try {
+      return await this.client.call('POST', '/product/create', { payload: productPayload(listing, this.defaults) }, token);
+    } catch (error) {
+      if (!(error instanceof LazadaError && error.retryable && error.code === undefined)) throw error;
+      throw new LazadaError(`${error.message}; the item may exist: check Lazada for SellerSku ${listing.variations[0]?.sellerSku} before retrying`, false);
+    }
   }
 
   /** Updates the item and its SKUs, then removes the SKUs no longer in the listing (never all of them). */
@@ -102,7 +116,7 @@ export class LazadaChannel implements ListingPublisher, OrderFeed, SettlementFee
     const wanted = new Set(listing.variations.map((v) => v.sellerSku));
     const stale = [...before].filter(([sellerSku]) => !wanted.has(sellerSku)).map(([, skuId]) => skuId);
     if (stale.length > 0) {
-      await this.client.call('POST', '/product/sku/remove', { payload: removeSkusPayload(listing, stale) }, token);
+      await this.client.call('POST', '/product/sku/remove', { payload: removeSkusPayload(listing.externalItemId, stale) }, token);
     }
     const isAllKnown = [...wanted].every((sellerSku) => before.has(sellerSku));
     const after = isAllKnown ? before : await this.itemSkuIds(listing.externalItemId, token);

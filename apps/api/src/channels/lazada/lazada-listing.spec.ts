@@ -38,42 +38,44 @@ describe('checkLazadaListing', () => {
   });
 
   it('refuses more than 60 variations', () => {
-    expect(problemsOf(grid(3, 21))).toMatch(/1-60 variations, has 63/);
+    expect(problemsOf(grid(3, 21))).toMatch(/63 variations, limit 60/);
   });
 
   it('refuses more than 50 values in one tier', () => {
-    expect(problemsOf(grid(1, 51))).toMatch(/"Days" has 51 values/);
+    expect(problemsOf(grid(1, 51))).toMatch(/51 Days values, limit 50/);
   });
 
-  it('refuses a third tier and a listing without tiers', () => {
+  it('refuses a third tier and variations whose values do not match the tiers', () => {
     const listing = grid(1, 2);
-    expect(problemsOf({ ...listing, tierNames: ['Data', 'Days', 'Speed'] })).toMatch(/1-2 tiers, has 3/);
-    expect(problemsOf({ ...listing, tierNames: [] })).toMatch(/1-2 tiers, has 0/);
+    expect(problemsOf({ ...listing, tierNames: ['Data', 'Days', 'Speed'] })).toMatch(/3 tiers, limit 2/);
+    expect(problemsOf({ ...listing, tierNames: [] })).toMatch(/does not have one value per tier/);
   });
 
   it('refuses tier names over 15 and values over 20 characters', () => {
     const listing = grid(1, 1);
-    expect(problemsOf({ ...listing, tierNames: ['Data allowance!!', 'Days'] })).toMatch(/tier name "Data allowance!!" must be 1-15/);
-    expect(problemsOf({ ...listing, variations: [variation('Unlimited (fair use)!', '1 Day')] })).toMatch(/must be 1-20 characters/);
+    expect(problemsOf({ ...listing, tierNames: ['Data allowance!!', 'Days'] })).toMatch(/tier name "Data allowance!!" longer than 15/);
+    expect(problemsOf({ ...listing, variations: [variation('Unlimited (fair use)!', '1 Day')] })).toMatch(/longer than 20/);
   });
 
-  it('refuses the characters Lazada forbids', () => {
+  it('refuses the characters Lazada forbids and empty names or values', () => {
     for (const bad of ['"', '^', '~', '<', '>', '|']) {
       expect(problemsOf({ ...grid(1, 1), variations: [variation(`1GB${bad}Day`, '1 Day')] })).toMatch(/contains one of/);
     }
+    expect(problemsOf({ ...grid(1, 1), tierNames: ['Data', ' '] })).toMatch(/empty/);
   });
 
-  it('refuses repeated combinations, repeated seller SKUs, missing tier values and bad prices', () => {
+  it('refuses repeated combinations, an incomplete grid, repeated seller SKUs, repeated tier names and bad prices', () => {
     const [a, b] = grid(1, 2).variations;
-    expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, tierValues: a!.tierValues }] })).toMatch(/two variations are 1GB\/Day \/ 1 Days/);
+    expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, tierValues: a!.tierValues }] })).toMatch(/share the same tier values/);
+    expect(problemsOf({ ...grid(2, 2), variations: grid(2, 2).variations.slice(1) })).toMatch(/incomplete grid: 3 of 4/);
     expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, sellerSku: a!.sellerSku }] })).toMatch(/seller SKU .* repeats/);
-    expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, tierValues: ['1GB/Day'] }] })).toMatch(/has 1 tier values for 2 tiers/);
+    expect(problemsOf({ ...grid(1, 2), tierNames: ['Data', 'Data'] })).toMatch(/tier names repeat/);
     expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, priceMyr: '0.00' }] })).toMatch(/has price "0.00"/);
     expect(problemsOf({ ...grid(1, 2), variations: [a!, { ...b!, priceMyr: '10.999' }] })).toMatch(/has price "10.999"/);
   });
 
   it('lists every problem at once', () => {
-    expect(problemsOf({ ...grid(3, 21), tierNames: ['Data allowance!!', 'Days'] })).toMatch(/must be 1-15[\s\S]*1-60 variations|1-60 variations[\s\S]*must be 1-15/);
+    expect(problemsOf({ ...grid(3, 21), tierNames: ['Data allowance!!', 'Days'] })).toMatch(/longer than 15[\s\S]*63 variations/);
   });
 });
 
@@ -112,13 +114,21 @@ describe('payloads', () => {
 
     expect(product.ItemId).toBe('555');
     expect(product.Skus.Sku.map((s: { SkuId?: string }) => s.SkuId)).toEqual(['9001', undefined]);
+    // Adding a SKU names one already on the item (DOC 120259, UpdateProduct CASE1).
+    expect(product.AssociatedSku).toBe(listing.variations[0]!.sellerSku);
   });
 
-  it('builds /product/sku/remove with the item, its variation names and the SKU ids', () => {
-    const product = JSON.parse(removeSkusPayload({ ...grid(1, 1), externalItemId: '555' }, ['1', '2'])).Request.Product;
+  it('sends no AssociatedSku when an update adds no SKU', () => {
+    const listing = { ...grid(1, 1), externalItemId: '555' };
+    const skuIds = new Map([[listing.variations[0]!.sellerSku, '9001']]);
 
-    expect(product).toMatchObject({ ItemId: '555', Skus: { Sku: [{ SkuId: '1' }, { SkuId: '2' }] } });
-    expect(Object.keys(product.variation)).toEqual(['variation1', 'variation2']);
+    expect(JSON.parse(productPayload(listing, LISTING_DEFAULTS.LAZADA, skuIds)).Request.Product.AssociatedSku).toBeUndefined();
+  });
+
+  it('builds /product/sku/remove with only the item and the SKU ids, since a variation block would delete attributes', () => {
+    expect(JSON.parse(removeSkusPayload('555', ['1', '2']))).toEqual({
+      Request: { Product: { ItemId: '555', Skus: { Sku: [{ SkuId: '1' }, { SkuId: '2' }] } } },
+    });
   });
 
   it('splits price updates into calls of at most 20 SKUs', () => {

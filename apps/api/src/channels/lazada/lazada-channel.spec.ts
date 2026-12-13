@@ -29,12 +29,13 @@ const fail = (code: string | number, type = 'ISV', status = 200): Reply => ({
   status,
   body: { type, code, message: 'failed', request_id: 'req-2' },
 });
-const tokenReply = (refreshExpiresIn: number | string = 2_592_000): Reply => ({
+const DAY = 86_400;
+const tokenReply = (refreshExpiresIn: number | string = 2_592_000, expiresIn: number | string = '604800'): Reply => ({
   body: {
     code: '0',
     access_token: 'acc-2',
     refresh_token: 'ref-2',
-    expires_in: '604800',
+    expires_in: expiresIn,
     refresh_expires_in: refreshExpiresIn,
     country_user_info_list: [
       { country: 'sg', seller_id: '1001', user_id: '1' },
@@ -142,7 +143,7 @@ describe('Lazada client and channel over HTTP', () => {
       expect(calls[0]!.body).toEqual({ refresh_token: 'ref-1' });
     });
 
-    it('warns when the refresh token has under a week left, since refreshing never extends it', async () => {
+    it('warns when the refresh token has under a week left past the next access token, since refreshing never extends it', async () => {
       const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       reply('/auth/token/refresh', tokenReply(3 * 3600), tokenReply(30 * 86_400));
 
@@ -152,6 +153,22 @@ describe('Lazada client and channel over HTTP', () => {
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn.mock.calls[0]![0]).toMatch(/seller 2002 ends in 3 h/);
       warn.mockRestore();
+    });
+
+    it('warns at the last refresh before the deadline with Lazada-sized lifetimes (30-day access, 180-day refresh)', () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      // Refreshes come once per 30-day access token: at 180, 150, ... 60 and 30 days of refresh life left.
+      reply('/auth/token/refresh', tokenReply(60 * DAY, 30 * DAY), tokenReply(36 * DAY, 30 * DAY));
+
+      return client()
+        .refreshToken('ref-1')
+        .then(() => client().refreshToken('ref-1'))
+        .then(() => {
+          // 60 days outlive the next access token by a week; 36 days do not, so the seller hears of it ~5 weeks early.
+          expect(warn).toHaveBeenCalledTimes(1);
+          expect(warn.mock.calls[0]![0]).toMatch(/ends in 864 h/);
+          warn.mockRestore();
+        });
     });
 
     it("stops a refresh when withShopToken's signal fires", async () => {
@@ -237,6 +254,19 @@ describe('Lazada client and channel over HTTP', () => {
       expect(calls).toEqual([]);
     });
 
+    it('turns a create whose outcome is unknown into a permanent error, since the item may exist', async () => {
+      reply('/product/create', { status: 502, body: 'bad gateway' }, { body: '<html>oops</html>' });
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/may exist: check Lazada for SellerSku CKH-1/) });
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: false });
+    });
+
+    it('keeps a rate-limited create retryable, since Lazada refused it before doing anything', async () => {
+      reply('/product/create', fail('ApiCallLimit'));
+
+      await expect(channel().publish(listing)).rejects.toMatchObject({ retryable: true, code: 'ApiCallLimit' });
+    });
+
     it('fails permanently if Lazada does not return an id for every SKU', async () => {
       reply('/product/create', ok({ item_id: 555, sku_list: [{ seller_sku: 'CKH-1', sku_id: 901 }] }));
 
@@ -271,7 +301,8 @@ describe('Lazada client and channel over HTTP', () => {
       expect(calls.every((c) => c.isSigned)).toBe(true);
       expect(callsTo('/product/item/get')[0]!.query.item_id).toBe('555');
       expect(payloadOf(callsTo('/product/update')[0]).Skus.Sku.map((s: { SkuId?: string }) => s.SkuId)).toEqual(['902', undefined]);
-      expect(payloadOf(callsTo('/product/sku/remove')[0]).Skus).toEqual({ Sku: [{ SkuId: '901' }] });
+      expect(payloadOf(callsTo('/product/update')[0]).AssociatedSku).toBe('CKH-1');
+      expect(payloadOf(callsTo('/product/sku/remove')[0])).toEqual({ ItemId: '555', Skus: { Sku: [{ SkuId: '901' }] } });
     });
 
     it('updates without removing or re-reading when the variations are unchanged', async () => {

@@ -99,7 +99,8 @@ export class LazadaClient {
   /** The RefreshShopToken for withShopToken; `signal` aborts the call before the lock's transaction ends. */
   async refreshToken(refreshToken: string, signal?: AbortSignal): Promise<LazadaToken> {
     const token = await this.token('/auth/token/refresh', { refresh_token: refreshToken }, signal);
-    if (token.refreshExpiresInSeconds < REFRESH_DEADLINE_WARNING_SECONDS) {
+    // Refreshes happen once per access-token life, so warn if the next one may come too late.
+    if (token.refreshExpiresInSeconds < token.expiresInSeconds + REFRESH_DEADLINE_WARNING_SECONDS) {
       const hours = Math.floor(token.refreshExpiresInSeconds / 3600);
       this.logger.warn(`Lazada refresh token for seller ${token.sellerId ?? '?'} ends in ${hours} h; the seller must authorize again before then`);
     }
