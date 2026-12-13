@@ -1,0 +1,25 @@
+import { parseEnv } from './env.js';
+
+const VALID = {
+  DATABASE_URL: 'postgresql://esim:esim@localhost:5435/esim',
+  REDIS_URL: 'redis://localhost:6380',
+  ADMIN_API_KEY: 'k'.repeat(32),
+  PROVIDER_BASE_URL: 'https://provider.example.com/openapi',
+  PROVIDER_ACCOUNT_ID: 'account',
+  PROVIDER_SECRET: 'secret',
+  SHOPEE_PARTNER_ID: 'partner',
+  SHOPEE_PARTNER_KEY: 'key',
+  LAZADA_APP_KEY: 'app',
+  LAZADA_APP_SECRET: 'secret',
+};
+
+describe('parseEnv', () => {
+  it('accepts a complete environment and defaults PORT', () => {
+    expect(parseEnv(VALID)).toMatchObject({ PORT: 3000, REDIS_URL: VALID.REDIS_URL });
+  });
+
+  it('names every invalid variable', () => {
+    const { DATABASE_URL: _, ...withoutDb } = VALID;
+    expect(() => parseEnv({ ...withoutDb, ADMIN_API_KEY: 'short' })).toThrow(/DATABASE_URL[\s\S]*ADMIN_API_KEY|ADMIN_API_KEY[\s\S]*DATABASE_URL/);
+  });
+});

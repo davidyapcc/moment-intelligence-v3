@@ -1,0 +1,15 @@
+{
+  "name": "esim-v3",
+  "private": true,
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:migrate": "pnpm --filter api db:migrate",
+    "dev": "pnpm --filter api start:dev",
+    "build": "pnpm --filter api build",
+    "test": "pnpm --filter api test"
+  }
+}
