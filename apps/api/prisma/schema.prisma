@@ -67,20 +67,23 @@ model PricingConfig {
 
 /// What a buyer sees as one product on one channel (ADR 0001, 0008).
 model Listing {
-  id            Int      @id @default(autoincrement())
-  channel       Channel
-  title         String
+  id             Int      @id @default(autoincrement())
+  channel        Channel
+  title          String
   /// Up to two, e.g. ["Data", "Days"].
-  tierNames     String[]
+  tierNames      String[]
   /// Set when a provider cost change breaks the channel's listing limits; an admin clears it.
-  flaggedReason String?
-  createdAt     DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+  flaggedReason  String?
+  /// The platform's item_id (Shopee and Lazada); null until first published and on the website (ADR 0010).
+  externalItemId String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 
   variations Variation[]
 
   /// Target of Variation's composite foreign key, which keeps Variation.channel equal to this one.
   @@unique([id, channel])
+  @@unique([channel, externalItemId])
   @@index([channel])
 }
 
@@ -101,6 +104,8 @@ model Variation {
   tierValues        String[]
   overridePriceMyr  Decimal?        @db.Decimal(12, 2)
   priceSyncStatus   PriceSyncStatus @default(PENDING)
+  /// Shopee model_id or Lazada sku_id; null until first published. The order-line fallback when the seller SKU does not match (ADR 0010).
+  externalSkuId     String?
   createdAt         DateTime        @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
 
@@ -111,6 +116,7 @@ model Variation {
   /// A provider product is sold at most once per channel (ADR 0001).
   @@unique([channel, providerProductId])
   @@unique([listingId, tierValues])
+  @@unique([channel, externalSkuId])
   @@index([providerProductId])
 }
 

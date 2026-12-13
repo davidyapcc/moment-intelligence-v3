@@ -11,6 +11,8 @@ export const envSchema = z.object({
   PROVIDER_WEBHOOK_SECRET: z.string().min(1),
   // stub: the in-memory provider for local runs, since the provider has no sandbox.
   PROVIDER_MODE: z.enum(['http', 'stub']).default('http'),
+  // shortcut: only the in-memory stub adapters exist; DAV-17/DAV-18 add 'http' (the real clients) and make it the default.
+  CHANNEL_MODE: z.enum(['stub']).default('stub'),
   SHOPEE_PARTNER_ID: z.string().min(1),
   SHOPEE_PARTNER_KEY: z.string().min(1),
   LAZADA_APP_KEY: z.string().min(1),
