@@ -1,4 +1,16 @@
-import { BadRequestException, Body, ConflictException, Controller, Inject, Post, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Get,
+  Inject,
+  NotFoundException,
+  Param,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -11,13 +23,16 @@ const MAX_QUANTITY = 10;
 
 const itemSchema = z.strictObject({ variationId: z.int32().positive(), quantity: z.int32().min(1).max(MAX_QUANTITY) });
 
+/** The website's own order number. It goes into channelOrderNo and URLs, hence the narrow alphabet. */
+const orderNoSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const emailSchema = z.email().max(254);
+
 const placeOrderSchema = z.strictObject({
-  /** The website's own order number. It goes into channelOrderNo and URLs, hence the narrow alphabet. */
-  orderNo: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  orderNo: orderNoSchema,
   buyer: z.strictObject({
     // Postgres cannot store a NUL character.
     name: z.string().trim().min(1).max(200).refine((name) => !name.includes('\0'), 'No NUL characters'),
-    email: z.email().max(254),
+    email: emailSchema,
   }),
   items: z
     .array(itemSchema)
@@ -68,6 +83,33 @@ export class WebsiteOrdersController {
       response.status(200);
     }
     return toResponse(order);
+  }
+
+  /**
+   * The buyer's eSIMs with their QR codes, once issued. Order number plus email is the only check
+   * (ADR 0006, guest checkout). Refunded eSIMs are never shown.
+   */
+  @Get(':orderNo/esims')
+  async esims(@Param('orderNo') orderNo: string, @Query('email') email: unknown) {
+    const parsed = emailSchema.safeParse(email);
+    if (!parsed.success) throw new BadRequestException('email is required');
+    const order = orderNoSchema.safeParse(orderNo).success ? await this.find(orderNo) : null;
+    // A wrong email answers like a missing order, so order numbers cannot be probed.
+    if (order?.buyerEmail?.toLowerCase() !== parsed.data.toLowerCase()) throw new NotFoundException('No such order for this email');
+
+    const esims = await this.prisma.esim.findMany({
+      where: { orderItem: { orderId: order.id }, status: { not: 'REFUNDED' } },
+      orderBy: { id: 'asc' },
+      include: { orderItem: { select: { variation: { select: { providerProduct: { select: { productCode: true } } } } } } },
+    });
+    return {
+      orderNo,
+      esims: esims.map(({ id, status, iccid, lpaString, orderItem }) => {
+        const isIssued = status === 'ISSUED' || status === 'DELIVERED';
+        const { productCode } = orderItem.variation.providerProduct;
+        return { id, productCode, status, iccid: isIssued ? iccid : null, lpaString: isIssued ? lpaString : null };
+      }),
+    };
   }
 
   private async create({ orderNo, buyer, items }: PlaceOrder): Promise<{ isNew: boolean }> {

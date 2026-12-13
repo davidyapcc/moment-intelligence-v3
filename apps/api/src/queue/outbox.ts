@@ -4,6 +4,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 
 export const ORDERS_QUEUE = 'orders';
 export const PURCHASES_QUEUE = 'purchases';
+export const DELIVERIES_QUEUE = 'deliveries';
 
 const RETRY_DELAY_MS = 5_000;
 
@@ -11,6 +12,7 @@ const RETRY_DELAY_MS = 5_000;
 export interface OutboxPayloads {
   'fetch-order': { channel: MarketplaceChannel; externalOrderId: string; inboundEventId: number };
   'buy-esim': { esimId: number };
+  'deliver-esim': { esimId: number };
 }
 
 export type OutboxType = keyof OutboxPayloads;
@@ -22,6 +24,9 @@ export const OUTBOX_ROUTES: Record<OutboxType, { queue: string; job: JobsOptions
   // Giving up would strand the eSIM, and failing it could buy twice later, so it retries for about
   // a week with the same idempotency key (the worker caps the delay).
   'buy-esim': { queue: PURCHASES_QUEUE, job: { attempts: 1_000, backoff: { type: 'custom', delay: RETRY_DELAY_MS } } },
+  // shortcut: about 40 minutes of retries, each sending the message again, then the eSIM stays ISSUED
+  // (listed by GET /admin/esims?status=ISSUED); add a sweeper or a redeliver action if that happens.
+  'deliver-esim': { queue: DELIVERIES_QUEUE, job: { attempts: 10, backoff: { type: 'exponential', delay: RETRY_DELAY_MS } } },
 };
 
 /** Writes work into the outbox; call it in the transaction that causes the work. */

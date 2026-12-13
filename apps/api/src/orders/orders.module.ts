@@ -6,26 +6,32 @@ import { PricingModule } from '../pricing/pricing.module.js';
 import { PricingService } from '../pricing/pricing.service.js';
 import { QueueModule } from '../queue/queue.module.js';
 import { AdminEsimsController } from './admin-esims.controller.js';
+import { EsimDelivery } from './esim-delivery.js';
 import { EsimPurchases } from './esim-purchases.js';
 import { MarketplaceOrders } from './marketplace-orders.js';
 import { MarketplacePushController } from './marketplace-push.controller.js';
 import { OrderIntake } from './order-intake.js';
-import { OrdersProcessor, POLL_JOB, PurchasesProcessor } from './order-processors.js';
+import { DeliveriesProcessor, OrdersProcessor, POLL_JOB, PurchasesProcessor } from './order-processors.js';
+import { ProviderEvents } from './provider-events.js';
+import { ProviderWebhookController } from './provider-webhook.controller.js';
 import { UNIT_PRICER } from './unit-pricer.js';
 import { WebsiteOrdersController } from './website-orders.controller.js';
 
 const POLL_INTERVAL_MS = 10 * 60 * 1_000;
 
-/** Order intake from all three channels and the eSIM purchases that follow. */
+/** Order intake from all three channels, the eSIM purchases that follow, and their delivery. */
 @Module({
   imports: [QueueModule, PricingModule],
-  controllers: [WebsiteOrdersController, MarketplacePushController, AdminEsimsController],
+  controllers: [WebsiteOrdersController, MarketplacePushController, ProviderWebhookController, AdminEsimsController],
   providers: [
     OrderIntake,
     MarketplaceOrders,
     EsimPurchases,
     OrdersProcessor,
     PurchasesProcessor,
+    ProviderEvents,
+    EsimDelivery,
+    DeliveriesProcessor,
     { provide: UNIT_PRICER, useExisting: PricingService },
   ],
 })
