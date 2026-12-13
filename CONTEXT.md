@@ -18,6 +18,10 @@ _Avoid_: SKU, plan, package
 A provider product with a data allowance per day (or unlimited) for a number of days (`DAILY_PACK`).
 _Avoid_: Daily plan, daily pack
 
+**Top-tier day pass**:
+A day pass with the highest daily allowance for its destination: Unlimited, or 100GB/Day in Hong Kong & Macau. It is always listed apart from the other day passes.
+_Avoid_: Unlimited (for Hong Kong & Macau, whose top tier is capped), premium pass
+
 **Data plan**:
 A provider product with one data allowance for its whole period (`DATA_PACK`).
 _Avoid_: Data pack, standard plan
@@ -27,16 +31,28 @@ A place we sell on: the website, Shopee or Lazada.
 _Avoid_: Platform, marketplace (when the website is included), store
 
 **Listing**:
-What a buyer sees as one product on one channel; it belongs to exactly one channel and groups several variations under at most two tiers.
+What a buyer sees as one product on one channel; it belongs to exactly one channel and groups variations under at most two tiers, with a variation for every combination of its tier values.
 _Avoid_: Product, item, group
+
+**Listing limits**:
+The rules a channel puts on one listing: number of tiers, tier values per tier, variations, and highest ÷ lowest price.
+_Avoid_: Channel rules, constraints
 
 **Tier**:
 One dimension a listing's variations vary along, such as Data or Days.
 _Avoid_: Variation type, attribute, option
 
+**Tier value**:
+One value of a tier, such as 3GB/Day or 7 Days; Shopee and Lazada call it an option.
+_Avoid_: Option (outside marketplace API code), attribute value
+
 **Variation**:
 One choice inside a listing, a combination of tier values, that maps to exactly one provider product.
 _Avoid_: SKU, model, option
+
+**Unlisted product**:
+An active provider product with no variation on a channel, such as one the provider added after that channel's listings were set up; it waits for an admin to place it.
+_Avoid_: Orphan, missing product
 
 ### Pricing
 
