@@ -189,7 +189,7 @@ A variation sells at its override price, or else at `netPriceUsd × markup × US
 | `DELETE /admin/variations/:id/override` | | Back to the default price |
 | `PUT /admin/pricing-config` | `{ "markup": "1.5", "fxRateUsdMyr": "4" }` | Changes every default price; lists the listings it flagged |
 
-Decimals are sent as strings. A price change that would take a Shopee listing past 7× is refused (422) with the range that would pass; a listing already past it accepts changes that narrow the gap, so it can be repaired. A markup, rate or catalogue cost change is always saved, and a Shopee listing it pushes past 7× gets a `flaggedReason`. Every change queues one `listing-prices-changed` outbox message per affected Shopee or Lazada listing, unless one is already pending.
+Decimals are sent as strings. A price change that would take a Shopee listing past 7× is refused (422) with the range that would pass; a listing already past it accepts changes that narrow the gap, so it can be repaired. A markup, rate or catalogue cost change is always saved, and a Shopee listing it pushes past 7× gets a `flaggedReason`. A change that moves a price queues one `listing-prices-changed` outbox message per affected Shopee or Lazada listing, unless one is already pending; saving what is already there queues nothing.
 
 ## Async work
 

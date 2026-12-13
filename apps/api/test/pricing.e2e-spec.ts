@@ -148,6 +148,39 @@ describe('override endpoints', () => {
     await override(SHOPEE.cheap, '2.00').expect(200); // the repair
   });
 
+  it('repairs a listing with two zero prices one at a time', async () => {
+    const { SHOPEE } = listings;
+    await writeCatalogue(prisma, { products: [product('CHEAP', '0', 1), product('FREE', '0', 3)], rejected: [] });
+    const free = await prisma.providerProduct.findUniqueOrThrow({ where: { productCode: 'FREE' } });
+    const third = await prisma.variation.create({
+      data: { listingId: SHOPEE.id, channel: 'SHOPEE', providerProductId: free.id, tierValues: ['1GB', '3 Days'] },
+    });
+
+    await override(SHOPEE.dear, '9999999.00').expect(422);
+    await override(SHOPEE.cheap, '2.00').expect(200);
+    await override(third.id, '2.00').expect(200);
+  });
+
+  it('repairs a listing whose prices are all zero', async () => {
+    const { SHOPEE } = listings;
+    await writeCatalogue(prisma, { products: [product('CHEAP', '0', 1), product('DEAR', '0', 7)], rejected: [] });
+
+    await override(SHOPEE.cheap, '2.00').expect(200);
+    await override(SHOPEE.dear, '2.00').expect(200);
+  });
+
+  it('queues nothing for a change that leaves the price as it was', async () => {
+    const { SHOPEE } = listings;
+    await markSynced();
+
+    await override(SHOPEE.cheap, '6.00').expect(200);
+    await clearOverride(SHOPEE.cheap).expect(200);
+    await clearOverride(SHOPEE.dear).expect(200);
+
+    expect(await queued()).toEqual([]);
+    expect([await syncStatus(SHOPEE.cheap), await syncStatus(SHOPEE.dear)]).toEqual(['SYNCED', 'SYNCED']);
+  });
+
   it('rejects a Shopee price past 7×, naming the listing and the allowed range, and changes nothing', async () => {
     const { SHOPEE, LAZADA } = listings;
 
@@ -223,6 +256,29 @@ describe('PUT /admin/pricing-config', () => {
     expect(await pricing.priceFor(LAZADA.cheap)).toEqual({ priceMyr: '7.00', source: 'OVERRIDE' });
     expect(await queued()).toEqual(marketplaceIds());
     expect([await syncStatus(SHOPEE.dear), await syncStatus(LAZADA.cheap)]).toEqual(['PENDING', 'SYNCED']);
+  });
+
+  it('queues nothing when the same values are saved again', async () => {
+    await markSynced();
+
+    const { body } = await setConfig('1.50', '4.0').expect(200);
+
+    expect(body.flaggedListings).toEqual([]);
+    expect(await queued()).toEqual([]);
+    expect(await syncStatus(listings.SHOPEE.cheap)).toBe('SYNCED');
+  });
+
+  it('compares with what a save still in progress writes, not the values before it', async () => {
+    let change: Promise<unknown> | undefined;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.pricingConfig.update({ where: { id: 1 }, data: { markup: '2' } });
+      change = setConfig('1.5', '4').expect(200).then();
+      await sleep(300);
+    });
+    await change;
+
+    expect(await queued()).toEqual(marketplaceIds());
   });
 
   it('flags a mixed listing that now breaks 7×, and still queues it', async () => {

@@ -38,7 +38,8 @@ const pricesOf = (listing: PricedListing, rates: PricingRates): number[] =>
 const problemsWith = (listing: PricedListing, prices: number[]): string[] =>
   checkListing(listing, prices, LISTING_LIMITS[listing.channel]);
 
-const spread = (prices: number[]): number => Math.max(...prices) / Math.min(...prices);
+/** Highest ÷ lowest, counting a zero price as one cent so that two such listings still compare. */
+const spread = (prices: number[]): number => Math.max(...prices) / Math.max(Math.min(...prices), 0.01);
 
 async function lockListings(tx: Prisma.TransactionClient, ids: number[]): Promise<void> {
   // In id order, so two transactions cannot deadlock on each other's listings.
@@ -145,12 +146,12 @@ export async function setOverride(prisma: PrismaClient, variationId: number, pri
       const before = pricesOf(listing, rates);
       const price = priceOf(updated, rates);
       const after = before.with(index, Number(price.priceMyr));
-      // Throwing rolls the update back. A price of 0 makes the spread infinite, which nothing can exceed.
-      const wider = spread(after) > spread(before) || spread(after) === Infinity;
+      // Throwing rolls the update back. With every price zero there is no gap yet to widen.
+      const wider = spread(before) > 0 && spread(after) > spread(before);
       if (problemsWith(listing, after).length > 0 && wider) {
         throw new UnprocessableEntityException(rejection(listing, after, index));
       }
-      await queuePriceChanges(tx, [updated]);
+      if (after[index] !== before[index]) await queuePriceChanges(tx, [updated]);
       return price;
     },
     { timeout: TRANSACTION_TIMEOUT_MS },
@@ -163,8 +164,12 @@ export async function updatePricingConfig(
 ): Promise<{ markup: string; fxRateUsdMyr: string; flaggedListings: FlaggedListing[] }> {
   return prisma.$transaction(
     async (tx) => {
+      // Locked before reading, so a save still in progress cannot make this one look like no change.
+      await tx.$queryRaw`SELECT id FROM "PricingConfig" WHERE id = 1 FOR UPDATE`;
+      const previous = await tx.pricingConfig.findUniqueOrThrow({ where: { id: 1 } });
       const config = await tx.pricingConfig.update({ where: { id: 1 }, data: rates });
-      const flaggedListings = await repriceDefaults(tx);
+      const isUnchanged = config.markup.equals(previous.markup) && config.fxRateUsdMyr.equals(previous.fxRateUsdMyr);
+      const flaggedListings = isUnchanged ? [] : await repriceDefaults(tx);
       return { markup: config.markup.toString(), fxRateUsdMyr: config.fxRateUsdMyr.toString(), flaggedListings };
     },
     { timeout: TRANSACTION_TIMEOUT_MS },
