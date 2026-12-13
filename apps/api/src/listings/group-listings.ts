@@ -1,4 +1,5 @@
 import type { ProviderProductType } from '../generated/prisma/enums.js';
+import { defaultPriceMyr } from '../pricing/price.js';
 import { checkListing, type ListingLimits } from './listing-limits.js';
 
 /**
@@ -60,11 +61,8 @@ const DESTINATIONS: Readonly<Record<string, string>> = {
 };
 const TYPE_NAMES: Readonly<Record<ProviderProductType, string>> = { DAY_PASS: 'Day Pass', DATA_PLAN: 'Data Plan' };
 
-// shortcut: a minimal copy of the default price formula for the 7× check, in floating point: exact only while markup × rate
-// is a whole number (the seeded 1.5 × 4), otherwise a cent off ADR 0011's half-up rounding at times. Do not reuse it for
-// stored or pushed prices; DAV-9 owns pricing, switch to its function then.
-export const defaultPriceMyr = (netPriceUsd: string, { markup, fxRateUsdMyr }: Pricing): number =>
-  Math.round(Math.round(Number(netPriceUsd) * 100) * markup * fxRateUsdMyr) / 100;
+/** The default price as the number checkListing compares, rounded as sold. */
+const priceAsSold = (netPriceUsd: string, pricing: Pricing): number => Number(defaultPriceMyr(netPriceUsd, pricing));
 
 /** Data amount used to order a grid's rows; Unlimited sorts above every capped amount. */
 const dataKey = (p: GroupableProduct): number => (p.isUnlimited ? Number.POSITIVE_INFINITY : (p.dataPerDayMb ?? p.dataTotalMb ?? 0));
@@ -154,7 +152,7 @@ const toListing = (grid: Grid, block: Block, pricing: Pricing): GroupedListing =
     variations: products.map((p) => ({
       productCode: p.productCode,
       tierValues: [dataLabel(p), daysLabel(p.days)],
-      priceMyr: defaultPriceMyr(p.netPriceUsd, pricing),
+      priceMyr: priceAsSold(p.netPriceUsd, pricing),
     })),
   };
 };
@@ -220,7 +218,7 @@ function cutGrid(grid: Grid, fits: (block: Block) => boolean): Block[] {
  * They are listed like the rest but worth an admin's look. Channel limits play no part, so this runs once, not per channel.
  */
 export function flagProducts(products: readonly GroupableProduct[], pricing: Pricing): FlaggedProduct[] {
-  const price = (p: GroupableProduct): number => defaultPriceMyr(p.netPriceUsd, pricing);
+  const price = (p: GroupableProduct): number => priceAsSold(p.netPriceUsd, pricing);
   return products
     .flatMap((p) => {
       const longer = products.filter(
