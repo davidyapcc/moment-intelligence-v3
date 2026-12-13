@@ -327,6 +327,49 @@ describe('marketplace pushes and polling', () => {
     expect(event).toMatchObject({ processedAt: expect.any(Date), error: null });
   });
 
+  it('retries an order with several failed pushes once per poll, and clears them all', async () => {
+    const order = addOrder('LAZADA', { lines: [{ sellerSku: 'NOT-YET', quantity: 1, unitPriceMyr: '12.00' }] });
+    for (const updateTime of [600, 601, 602]) {
+      await sendPush('LAZADA', stubs.LAZADA.orderPush(order.externalOrderId, updateTime)).expect(200);
+    }
+    await drain();
+    const later = () => new Date(Date.now() + 2 * 3_600_000);
+    const fetchOrder = vi.spyOn(stubs.LAZADA, 'fetchOrder');
+    const fetches = () => fetchOrder.mock.calls.filter(([id]) => id === order.externalOrderId).length;
+
+    await app.get(MarketplaceOrders).poll(later());
+    expect(fetches()).toBe(1);
+
+    addOrder('LAZADA', { externalOrderId: order.externalOrderId });
+    await app.get(MarketplaceOrders).poll(later());
+    fetchOrder.mockRestore();
+
+    const events = await prisma.inboundEvent.findMany({ orderBy: { id: 'desc' }, take: 3 });
+    expect(events.map(({ processedAt, error }) => [processedAt !== null, error])).toEqual([[true, null], [true, null], [true, null]]);
+  });
+
+  it('does not hold a push behind another order that is slow to fetch', async () => {
+    const [slow, quick] = [addOrder('SHOPEE'), addOrder('SHOPEE')];
+    const fetch = stubs.SHOPEE.fetchOrder.bind(stubs.SHOPEE);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const fetchOrder = vi.spyOn(stubs.SHOPEE, 'fetchOrder').mockImplementation(async (id) => {
+      if (id === slow.externalOrderId) await held;
+      return fetch(id);
+    });
+    await sendPush('SHOPEE', stubs.SHOPEE.orderPush(slow.externalOrderId, 700)).expect(200);
+    await sendPush('SHOPEE', stubs.SHOPEE.orderPush(quick.externalOrderId, 700)).expect(200);
+    await relay.relayBatch();
+
+    try {
+      await vi.waitFor(async () => expect(await findOrder('SHOPEE', quick.externalOrderId)).not.toBeNull(), { timeout: 3_000 });
+    } finally {
+      release();
+      await drain();
+      fetchOrder.mockRestore();
+    }
+  });
+
   it('maps a line by the platform SKU id when the seller SKU matches nothing', async () => {
     await prisma.variation.update({ where: { id: variationIds.get('SHOPEE:P-2')! }, data: { externalSkuId: 'MODEL-2' } });
     const order = addOrder('SHOPEE', { lines: [{ sellerSku: 'renamed', externalSkuId: 'MODEL-2', quantity: 1, unitPriceMyr: '20.00' }] });

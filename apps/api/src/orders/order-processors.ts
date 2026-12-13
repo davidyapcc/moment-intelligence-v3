@@ -9,7 +9,8 @@ export const POLL_JOB = 'poll-orders';
 const MAX_PURCHASE_BACKOFF_MS = 10 * 60 * 1_000;
 
 /** Pushed orders to fetch, and the repeating poll. */
-@Processor(ORDERS_QUEUE)
+// Several at once, so a long poll does not hold pushes back; OrderIntake locks the order row.
+@Processor(ORDERS_QUEUE, { concurrency: 5 })
 export class OrdersProcessor extends WorkerHost {
   private readonly logger = new Logger(OrdersProcessor.name);
 

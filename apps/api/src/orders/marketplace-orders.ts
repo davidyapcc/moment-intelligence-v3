@@ -48,14 +48,19 @@ export class MarketplaceOrders {
     });
   }
 
-  /** The job behind a push: syncs the order and notes the outcome on its InboundEvent. */
+  /** The job behind a push. */
   async handlePush({ channel, externalOrderId, inboundEventId }: OutboxPayloads['fetch-order']): Promise<void> {
-    const where = { id: inboundEventId };
+    await this.syncPushed(channel, externalOrderId, [inboundEventId]);
+  }
+
+  /** Syncs a pushed order and notes the outcome on the InboundEvents that named it. */
+  private async syncPushed(channel: MarketplaceChannel, externalOrderId: string, inboundEventIds: number[]): Promise<void> {
+    const where = { id: { in: inboundEventIds } };
     try {
       await this.sync(channel, externalOrderId);
-      await this.prisma.inboundEvent.update({ where, data: { processedAt: new Date(), error: null } });
+      await this.prisma.inboundEvent.updateMany({ where, data: { processedAt: new Date(), error: null } });
     } catch (error) {
-      await this.prisma.inboundEvent.update({ where, data: { error: messageOf(error) } });
+      await this.prisma.inboundEvent.updateMany({ where, data: { error: messageOf(error) } });
       // Retrying cannot map an unknown SKU; the next push or poll picks the order up once it is fixed.
       if (!(error instanceof UnknownSkuError)) throw error;
       this.logger.error(`${channel} order ${externalOrderId} not stored: ${error.message}`);
@@ -81,7 +86,6 @@ export class MarketplaceOrders {
         }
       }
     }
-    // After the window, so an order it just stored is not fetched again for an older failed push.
     await this.retryFailedPushes();
   }
 
@@ -95,13 +99,28 @@ export class MarketplaceOrders {
       where: { source: { in: MARKETPLACES }, processedAt: null, error: { not: null } },
       orderBy: { id: 'asc' },
     });
-    for (const { id, source, payload } of events) {
+    const pushedOrders = events.flatMap(({ id, source, payload }) => {
       const channel = source as MarketplaceChannel;
       try {
         const { kind, externalId } = this.feed(channel).parsePush(Buffer.from(JSON.stringify(payload)));
-        if (kind === 'ORDER') await this.handlePush({ channel, externalOrderId: externalId, inboundEventId: id });
+        return kind === 'ORDER' ? [{ id, channel, externalOrderId: externalId }] : [];
       } catch (error) {
-        this.logger.error(`Retry of ${channel} push ${id} failed: ${messageOf(error)}`);
+        this.logger.error(`Could not re-read ${channel} push ${id}: ${messageOf(error)}`);
+        return [];
+      }
+    });
+    // One order can have several failed pushes (Lazada sends one per line): fetch it once for all of them.
+    const byOrder = new Map<string, typeof pushedOrders>();
+    for (const push of pushedOrders) {
+      const key = `${push.channel}:${push.externalOrderId}`;
+      byOrder.set(key, [...(byOrder.get(key) ?? []), push]);
+    }
+    for (const pushes of byOrder.values()) {
+      const { channel, externalOrderId } = pushes[0]!;
+      try {
+        await this.syncPushed(channel, externalOrderId, pushes.map((push) => push.id));
+      } catch (error) {
+        this.logger.error(`Retry of ${channel} order ${externalOrderId} failed: ${messageOf(error)}`);
       }
     }
   }
