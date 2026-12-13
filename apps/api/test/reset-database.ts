@@ -10,6 +10,8 @@ try {
   if (tables.length > 0) {
     const names = tables.map(({ tablename }) => `"public"."${tablename}"`).join(', ');
     await prisma.$executeRawUnsafe(`TRUNCATE ${names} RESTART IDENTITY CASCADE`);
+    // The migration inserts this row and the TRUNCATE just removed it; put back the same values.
+    await prisma.pricingConfig.create({ data: { markup: '1.5', fxRateUsdMyr: '4' } });
   }
 } finally {
   await prisma.$disconnect();

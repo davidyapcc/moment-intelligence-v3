@@ -22,8 +22,9 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
 
   /**
    * Relays one batch and returns how many rows it moved.
-   * shortcut: no outbox table until DAV-4; then claim rows with FOR UPDATE SKIP LOCKED,
-   * add each to its queue with the row id as jobId, and mark it sent.
+   * shortcut: relays nothing until the first async slice (DAV-10) writes OutboxMessage rows; then claim
+   * PENDING rows past availableAt with FOR UPDATE SKIP LOCKED, add each to its queue with jobId
+   * `outbox-<row id>` (BullMQ refuses a plain integer id), and mark it SENT.
    */
   async relayBatch(): Promise<number> {
     return 0;
