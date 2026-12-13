@@ -65,9 +65,17 @@ model PricingConfig {
   updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 }
 
+/// Where a marketplace listing is on its way to the platform (ADR 0014); the website's stay UNPUBLISHED.
+enum PublishStatus {
+  UNPUBLISHED // never queued
+  PENDING // queued, or between retries
+  PUBLISHED
+  FAILED
+}
+
 /// What a buyer sees as one product on one channel (ADR 0001, 0008).
 model Listing {
-  id             Int      @id @default(autoincrement())
+  id             Int           @id @default(autoincrement())
   channel        Channel
   title          String
   /// Up to two, e.g. ["Data", "Days"].
@@ -76,8 +84,11 @@ model Listing {
   flaggedReason  String?
   /// The platform's item_id (Shopee and Lazada); null until first published and on the website (ADR 0010).
   externalItemId String?
-  createdAt      DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+  publishStatus  PublishStatus @default(UNPUBLISHED)
+  /// The last publish error; cleared on success.
+  publishError   String?
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
   variations Variation[]
 
@@ -104,6 +115,10 @@ model Variation {
   tierValues        String[]
   overridePriceMyr  Decimal?        @db.Decimal(12, 2)
   priceSyncStatus   PriceSyncStatus @default(PENDING)
+  /// The last push error; cleared on success.
+  priceSyncError    String?
+  /// The price the channel last confirmed; null when never pushed or a push may have half-applied.
+  pushedPriceMyr    Decimal?        @db.Decimal(12, 2)
   /// Shopee model_id or Lazada sku_id; null until first published. The order-line fallback when the seller SKU does not match (ADR 0010).
   externalSkuId     String?
   createdAt         DateTime        @default(now()) @db.Timestamptz(3)

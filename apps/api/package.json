@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "listings:print": "node --env-file-if-exists=../../.env dist/listings-print.js",
-    "listings:generate": "node --env-file-if-exists=../../.env dist/listings-generate.js"
+    "listings:generate": "node --env-file-if-exists=../../.env dist/listings-generate.js",
+    "listings:publish": "node --env-file-if-exists=../../.env dist/listings-publish.js"
   },
   "dependencies": {
     "@nestjs/bullmq": "^12.0.2",

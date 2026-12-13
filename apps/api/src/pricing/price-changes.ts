@@ -2,6 +2,8 @@ import { NotFoundException, UnprocessableEntityException } from '@nestjs/common'
 import type { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import type { Channel } from '../generated/prisma/enums.js';
 import { checkListing, LISTING_LIMITS } from '../listings/listing-limits.js';
+import { PUBLISH_LISTING, writeOutbox } from '../queue/outbox.js';
+import { LISTING_PRICES_CHANGED } from './outbox-types.js';
 import { priceOf, type Price, type PricingRates } from './price.js';
 
 /**
@@ -9,8 +11,10 @@ import { priceOf, type Price, type PricingRates } from './price.js';
  * two writers cannot together break a listing limit or queue the same listing twice.
  */
 
-/** Outbox type: push this listing's current prices. Payload: { listingId }. */
-export const LISTING_PRICES_CHANGED = 'listing-prices-changed';
+export { LISTING_PRICES_CHANGED };
+
+/** Why a flagged Shopee listing is neither published nor pushed (ADR 0014). */
+export const HELD_REASON = "listing breaks Shopee's 7× limit";
 
 /** The channels with a ListingPublisher; the website reads prices itself (ADR 0010). */
 const MARKETPLACES: Channel[] = ['SHOPEE', 'LAZADA'];
@@ -41,7 +45,7 @@ const problemsWith = (listing: PricedListing, prices: number[]): string[] =>
 /** Highest ÷ lowest, counting a zero price as one cent so that two such listings still compare. */
 const spread = (prices: number[]): number => Math.max(...prices) / Math.max(Math.min(...prices), 0.01);
 
-async function lockListings(tx: Prisma.TransactionClient, ids: number[]): Promise<void> {
+export async function lockListings(tx: Prisma.TransactionClient, ids: number[]): Promise<void> {
   // In id order, so two transactions cannot deadlock on each other's listings.
   await tx.$queryRaw`SELECT id FROM "Listing" WHERE id = ANY(${ids}::int[]) ORDER BY id FOR UPDATE`;
 }
@@ -50,13 +54,13 @@ async function lockListings(tx: Prisma.TransactionClient, ids: number[]): Promis
  * Marks the variations PENDING and queues one message for each of their marketplace listings, unless one is
  * already pending. The caller holds the listings' locks.
  */
-async function queuePriceChanges(
+export async function queuePriceChanges(
   tx: Prisma.TransactionClient,
   changed: { id: number; listingId: number; channel: Channel }[],
 ): Promise<void> {
   const marketplace = changed.filter((v) => MARKETPLACES.includes(v.channel));
   if (marketplace.length === 0) return;
-  await tx.variation.updateMany({ where: { id: { in: marketplace.map((v) => v.id) } }, data: { priceSyncStatus: 'PENDING' } });
+  await tx.variation.updateMany({ where: { id: { in: marketplace.map((v) => v.id) } }, data: { priceSyncStatus: 'PENDING', priceSyncError: null } });
 
   const listingIds = [...new Set(marketplace.map((v) => v.listingId))];
   // FOR UPDATE: if the relay is just taking a pending message, wait for it and then write a new one, or the
@@ -124,6 +128,21 @@ function rejection(listing: PricedListing, prices: number[], index: number): str
 }
 
 /**
+ * A held listing (ADR 0014) that an override brought back within its limits: clears the flag and queues what
+ * was held. The caller holds the listing's lock.
+ */
+async function releaseListing(tx: Prisma.TransactionClient, listing: PricedListing): Promise<void> {
+  await tx.listing.update({ where: { id: listing.id }, data: { flaggedReason: null } });
+  // PENDING too: its queued job may be holding it at this moment. A second publish job is harmless.
+  const isHeldPublish = listing.publishStatus === 'FAILED' && listing.publishError === HELD_REASON;
+  if (isHeldPublish || listing.publishStatus === 'PENDING') {
+    await tx.listing.update({ where: { id: listing.id }, data: { publishStatus: 'PENDING', publishError: null } });
+    await writeOutbox(tx, PUBLISH_LISTING, [{ listingId: listing.id }]);
+  }
+  await queuePriceChanges(tx, listing.variations);
+}
+
+/**
  * Sets (or with null, clears) a variation's override price. Rejected when it takes the listing past its price
  * limit; on a listing already past it, a change that narrows the gap is let through so it can be repaired.
  */
@@ -151,7 +170,8 @@ export async function setOverride(prisma: PrismaClient, variationId: number, pri
       if (problemsWith(listing, after).length > 0 && wider) {
         throw new UnprocessableEntityException(rejection(listing, after, index));
       }
-      if (after[index] !== before[index]) await queuePriceChanges(tx, [updated]);
+      if (listing.flaggedReason && problemsWith(listing, after).length === 0) await releaseListing(tx, listing);
+      else if (after[index] !== before[index]) await queuePriceChanges(tx, [updated]);
       return price;
     },
     { timeout: TRANSACTION_TIMEOUT_MS },

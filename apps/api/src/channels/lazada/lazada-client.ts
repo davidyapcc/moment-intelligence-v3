@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 // Below this much refresh-token life left, warn: refreshing never extends it, and after it the seller must authorize again.
 const REFRESH_DEADLINE_WARNING_SECONDS = 7 * 24 * 3600;
 // Per-API QPS and daily limits (FAQ DOC 239755): Lazada asks callers to back off and try again.
-const RATE_LIMIT_CODES = new Set(['ApiCallLimit', 'AppApiCallLimit', 'SellerCallLimit', 'SYS_REQUEST_TOO_FAST']);
+export const RATE_LIMIT_CODES = new Set(['ApiCallLimit', 'AppApiCallLimit', 'SellerCallLimit', 'SYS_REQUEST_TOO_FAST']);
 
 /** Lazada sends numbers as strings in some responses and numbers in others. */
 export const lazadaNumber = z.union([z.number(), z.string().trim().min(1)]).pipe(z.coerce.number()).pipe(z.number().finite());

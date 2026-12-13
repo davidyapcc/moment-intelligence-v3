@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ListingDraft, ListingPublisher, PriceUpdate, PublishedListing } from '../channel-adapters.js';
 import type { ShopeeListingDefaults } from '../listing-defaults.js';
-import { parseResponse, type ShopeeClient, ShopeeError } from './shopee-client.js';
+import { parseResponse, RETRYABLE_ERRORS, type ShopeeClient, ShopeeError } from './shopee-client.js';
 import { type ShopeeTiers, shopeeTiers } from './shopee-listing-limits.js';
 
 const PATHS = {
@@ -87,8 +87,8 @@ export class ShopeeListingPublisher implements ListingPublisher {
   }
 
   /**
-   * shortcut: an add_item that times out after Shopee created the item is retried as new and leaves
-   * a duplicate; search the shop's items by name before creating if that happens in practice.
+   * An add_item whose outcome is unknown (timeout, 5xx) may have made the item, so it is not retried: an
+   * admin looks it up and links it. A rate limit refused it before doing anything.
    */
   private async addItem(listing: ListingDraft): Promise<number> {
     const prices = listing.variations.map((variation) => Number(variation.priceMyr));
@@ -111,7 +111,10 @@ export class ShopeeListingPublisher implements ListingPublisher {
       // shortcut: only "No Brand" is sent; a real brand also needs its original_brand_name in LISTING_DEFAULTS.
       ...(this.defaults.brandId === NO_BRAND_ID && { brand: { brand_id: NO_BRAND_ID, original_brand_name: 'No Brand' } }),
     };
-    const response = await this.client.shopCall(PATHS.addItem, { method: 'POST', body });
+    const response = await this.client.shopCall(PATHS.addItem, { method: 'POST', body }).catch((error: unknown) => {
+      if (!(error instanceof ShopeeError) || !error.retryable || RETRYABLE_ERRORS.has(error.code ?? '')) throw error;
+      throw new ShopeeError(`${error.message}; the item may exist: check Shopee for "${listing.title}" before retrying`, false, error.code);
+    });
     return parseResponse(addItemSchema, response, PATHS.addItem).item_id;
   }
 

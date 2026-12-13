@@ -241,6 +241,23 @@ describe('Shopee over HTTP', () => {
         model: models.map(([model_id, model_sku, tier_index]) => ({ model_id, model_sku, tier_index })),
       });
 
+    it('does not retry an add_item whose outcome is unknown, since the item may exist', async () => {
+      reply('/api/v2/media_space/upload_image', ok({ image_info: { image_id: 'img-1' } }));
+      reply('/api/v2/product/add_item', { status: 502, body: 'bad gateway' });
+
+      await expect(adapters.listings.publish(draft)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/may exist/) });
+    });
+
+    it.each([
+      ['error_rate_limit', fail('error_rate_limit')],
+      ['HTTP 429', { status: 429, body: '' }],
+    ])('keeps a create refused by %s retryable', async (_, refusal) => {
+      reply('/api/v2/media_space/upload_image', ok({ image_info: { image_id: 'img-1' } }));
+      reply('/api/v2/product/add_item', refusal);
+
+      await expect(adapters.listings.publish(draft)).rejects.toMatchObject({ retryable: true });
+    });
+
     it('uploads the image once, creates the item and its variations, and returns the model ids', async () => {
       reply('/api/v2/media_space/upload_image', ok({ image_info: { image_id: 'img-1' } }));
       reply('/api/v2/product/add_item', ok({ item_id: 800 }), ok({ item_id: 801 }));
