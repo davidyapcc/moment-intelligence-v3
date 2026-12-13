@@ -8,7 +8,7 @@ import type { PrismaClient } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CHANNEL_REGISTRY, type ChannelAdapters, type ChannelRegistry, type ListingDraft } from '../channel-adapters.js';
 import { ChannelsModule } from '../channels.module.js';
-import { StubChannel } from '../stub/stub-channel.js';
+import { LazadaChannel } from '../lazada/lazada-channel.js';
 import { LISTING_DEFAULTS } from '../listing-defaults.js';
 import { shopeeAdapters } from './shopee-adapters.js';
 import { ShopeeClient, ShopeeError } from './shopee-client.js';
@@ -646,7 +646,7 @@ describe('Shopee over HTTP', () => {
 });
 
 describe('shopeeAdapters', () => {
-  it('serves Shopee from the HTTP client and Lazada from the stub when CHANNEL_MODE=http', async () => {
+  it('serves Shopee and Lazada from their HTTP clients when CHANNEL_MODE=http', async () => {
     const env = {
       CHANNEL_MODE: 'http',
       SHOPEE_PARTNER_ID: '1',
@@ -654,7 +654,9 @@ describe('shopeeAdapters', () => {
       SHOPEE_BASE_URL: 'https://x.test',
       SHOPEE_SHOP_ID: '2',
       SHOPEE_PUSH_CALLBACK_URL: 'https://api.example.com/webhooks/shopee',
+      LAZADA_APP_KEY: 'a',
       LAZADA_APP_SECRET: 's',
+      LAZADA_SELLER_ID: '3',
     };
     @Global()
     @Module({
@@ -671,7 +673,7 @@ describe('shopeeAdapters', () => {
 
     expect(registry.SHOPEE?.orders).toBeInstanceOf(ShopeeFeeds);
     expect(registry.SHOPEE?.listings).toBeInstanceOf(ShopeeListingPublisher);
-    expect(registry.LAZADA?.orders).toBeInstanceOf(StubChannel);
+    expect(registry.LAZADA?.orders).toBeInstanceOf(LazadaChannel);
   });
 
   it('refuses to start without the http-mode settings or with a placeholder partner id', () => {

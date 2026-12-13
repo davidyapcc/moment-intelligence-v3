@@ -34,7 +34,7 @@ Researched 2026-12-13. The doc pages are rendered client-side, so they were read
 - Custom variations: `"variation": {"variation1": {"name", "hasImage", "customize": true, "options": {"option": [...]}}, "variation2": {...}}`.
 - At least one image is effectively required (error 4139, "lazada does not allow uploading items without images"); upload with `/image/migrate` (URL) or `/image/upload` (multipart).
 - Package limits: ≤ 40 kg, L+W+H ≤ 300 cm. Whether digital goods can skip them: not found; `/category/attributes/get` says what a category requires.
-- `/product/update` (SkuId mandatory per SKU), `/product/price_quantity/update` (`ItemId`, `SkuId`, `SellerSku`, `Price`; ≤ 50 SKUs per call, 20 recommended), `/product/sku/remove` (cannot remove every SKU).
+- `/product/update` (SkuId mandatory per SKU, error 4216; to add a SKU to an item, DOC 120259 UpdateProduct CASE1 sets `AssociatedSku` to one of the item's seller SKUs), `/product/price_quantity/update` (`ItemId`, `SkuId`, `SellerSku`, `Price`; ≤ 50 SKUs per call, 20 recommended), `/product/sku/remove` (cannot remove every SKU; send only `ItemId` and `Skus`, since a `variation` block there deletes those sales attributes, DOC 120259).
 
 ## Limits (DOC 120259)
 
