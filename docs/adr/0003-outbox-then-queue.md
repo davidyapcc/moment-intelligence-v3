@@ -7,6 +7,7 @@ Buying eSIMs, delivering them, pushing prices to Shopee/Lazada and fetching mark
 - Outbox table with a polling worker only: no Redis, but retries, backoff and concurrency are hand-written.
 - BullMQ only: enqueueing after commit can be lost on a crash; enqueueing before commit can run work for a rolled-back order.
 - Kafka: far more infrastructure than three channels and one provider need.
+- `@nestjs/outbox` (1.0.0, Nest core team): an outbox with its own relay, retries, dead letters and per-key ordering, which would replace both the hand-written relay and BullMQ. Not chosen: it is new, its Prisma path has no documented example, its tables sit in a `nest_outbox` schema outside Prisma's migrations, and BullMQ is the queue a reviewer will recognise.
 
 ## Consequences
 
