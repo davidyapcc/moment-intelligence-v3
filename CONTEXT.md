@@ -50,6 +50,10 @@ _Avoid_: Option (outside marketplace API code), attribute value
 One choice inside a listing, a combination of tier values, that maps to exactly one provider product.
 _Avoid_: SKU, model, option
 
+**Seller SKU**:
+The code a variation is listed under on Shopee (`model_sku`) or Lazada (`SellerSku`); always its provider product's `productCode`, so an order line maps back to its variation.
+_Avoid_: SKU on its own, model SKU
+
 **Unlisted product**:
 An active provider product with no variation on a channel, such as one the provider added after that channel's listings were set up; it waits for an admin to place it.
 _Avoid_: Orphan, missing product
@@ -69,6 +73,10 @@ _Avoid_: Custom price, manual price
 **Order**:
 A buyer's purchase on one channel, identified by that channel's own order id.
 _Avoid_: Transaction, sale
+
+**Push**:
+A signed message Shopee or Lazada sends us when an order or a return changes; it only says that something changed, and we fetch the details.
+_Avoid_: Webhook (keep that for the provider's messages), callback, notification
 
 **Order item**:
 One variation and the quantity of it bought within an order.
