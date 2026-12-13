@@ -1,8 +1,10 @@
 import { Global, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ENV } from '../../config/env.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import { CHANNEL_REGISTRY, type ChannelRegistry } from '../channel-adapters.js';
 import { ChannelsModule } from '../channels.module.js';
+import { LazadaChannel } from '../lazada/lazada-channel.js';
 import { StubChannel } from './stub-channel.js';
 
 const SECRET = 'push-secret';
@@ -149,16 +151,28 @@ describe.each(['SHOPEE', 'LAZADA'] as const)('StubChannel %s', (channel) => {
 });
 
 describe('ChannelsModule', () => {
-  it('registers stub adapters for Shopee and Lazada and none for the website', async () => {
+  // The adapters only reach the database when they need a token, so an empty Prisma will do.
+  const registryFor = async (env: Record<string, string>): Promise<ChannelRegistry> => {
     @Global()
-    @Module({ providers: [{ provide: ENV, useValue: { SHOPEE_PARTNER_KEY: 'k', LAZADA_APP_SECRET: 's' } }], exports: [ENV] })
+    @Module({ providers: [{ provide: ENV, useValue: env }, { provide: PrismaService, useValue: {} }], exports: [ENV, PrismaService] })
     class TestEnvModule {}
     const moduleRef = await Test.createTestingModule({ imports: [TestEnvModule, ChannelsModule] }).compile();
+    return moduleRef.get<ChannelRegistry>(CHANNEL_REGISTRY);
+  };
 
-    const registry = moduleRef.get<ChannelRegistry>(CHANNEL_REGISTRY);
+  it('registers stub adapters for Shopee and Lazada and none for the website', async () => {
+    const registry = await registryFor({ CHANNEL_MODE: 'stub', SHOPEE_PARTNER_KEY: 'k', LAZADA_APP_SECRET: 's' });
 
     expect(registry.WEBSITE).toBeUndefined();
     expect(registry.SHOPEE?.orders).toBeInstanceOf(StubChannel);
     expect((registry.LAZADA?.listings as StubChannel).channel).toBe('LAZADA');
+  });
+
+  it('registers the Lazada client when CHANNEL_MODE=http', async () => {
+    const env = { CHANNEL_MODE: 'http', SHOPEE_PARTNER_KEY: 'k', LAZADA_APP_KEY: 'a', LAZADA_APP_SECRET: 's', LAZADA_SELLER_ID: '2002' };
+    const registry = await registryFor(env);
+
+    expect(registry.LAZADA?.orders).toBeInstanceOf(LazadaChannel);
+    expect(registry.SHOPEE?.orders).toBeInstanceOf(StubChannel);
   });
 });
