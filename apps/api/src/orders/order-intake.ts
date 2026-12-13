@@ -15,7 +15,7 @@ export interface IncomingOrder {
   placedAt: Date;
   buyer?: { name: string; email: string };
   /** Ignored once the order has eSIMs. */
-  lines: { variationId: number; quantity: number; unitPriceMyr: string }[];
+  lines: { variationId: number; quantity: number; unitPriceMyr: string; externalLineIds?: string[] }[];
 }
 
 /** The one place orders are written, whether they came by request, push or poll (ADR 0012). */

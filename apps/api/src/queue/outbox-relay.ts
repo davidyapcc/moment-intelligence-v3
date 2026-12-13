@@ -2,7 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
+import { DELIVERIES_QUEUE, ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
 
 const RELAY_INTERVAL_MS = 1_000;
 const BATCH_SIZE = 100;
@@ -29,8 +29,9 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     private readonly prisma: PrismaService,
     @InjectQueue(ORDERS_QUEUE) orders: Queue,
     @InjectQueue(PURCHASES_QUEUE) purchases: Queue,
+    @InjectQueue(DELIVERIES_QUEUE) deliveries: Queue,
   ) {
-    this.queues = { [ORDERS_QUEUE]: orders, [PURCHASES_QUEUE]: purchases };
+    this.queues = { [ORDERS_QUEUE]: orders, [PURCHASES_QUEUE]: purchases, [DELIVERIES_QUEUE]: deliveries };
   }
 
   onApplicationBootstrap(): void {

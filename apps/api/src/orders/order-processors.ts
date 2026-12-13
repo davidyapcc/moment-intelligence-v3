@@ -1,7 +1,8 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import type { Job } from 'bullmq';
-import { ORDERS_QUEUE, PURCHASES_QUEUE, type OutboxPayloads } from '../queue/outbox.js';
+import { UnrecoverableError, type Job } from 'bullmq';
+import { DELIVERIES_QUEUE, ORDERS_QUEUE, PURCHASES_QUEUE, type OutboxPayloads } from '../queue/outbox.js';
+import { EsimDelivery } from './esim-delivery.js';
 import { EsimPurchases } from './esim-purchases.js';
 import { MarketplaceOrders } from './marketplace-orders.js';
 
@@ -52,5 +53,30 @@ export class PurchasesProcessor extends WorkerHost {
   @OnWorkerEvent('failed')
   onFailed(job: Job | undefined, error: Error): void {
     this.logger.warn(`Buying eSIM ${job?.data.esimId} failed on attempt ${job?.attemptsMade}: ${error.message}`);
+  }
+}
+
+/** One eSIM delivery per job. */
+@Processor(DELIVERIES_QUEUE, { concurrency: 5 })
+export class DeliveriesProcessor extends WorkerHost {
+  private readonly logger = new Logger(DeliveriesProcessor.name);
+
+  constructor(private readonly delivery: EsimDelivery) {
+    super();
+  }
+
+  async process(job: Job<OutboxPayloads['deliver-esim']>): Promise<void> {
+    try {
+      await this.delivery.deliver(job.data.esimId);
+    } catch (error) {
+      // A channel refusal a retry cannot fix: stop, or the buyer gets the message again on every attempt.
+      if ((error as { retryable?: boolean }).retryable === false) throw new UnrecoverableError((error as Error).message);
+      throw error;
+    }
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error): void {
+    this.logger.error(`Delivering eSIM ${job?.data.esimId} failed on attempt ${job?.attemptsMade}: ${error.message}`);
   }
 }
