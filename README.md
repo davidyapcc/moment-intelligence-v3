@@ -23,7 +23,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-`pnpm install` also generates the Prisma client. `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`. `pnpm db:seed` builds the API and imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL`; re-running it changes nothing (in Docker: `docker compose exec api node dist/seed.js`). The API listens on `http://localhost:3000`, and `GET /health` checks Postgres and Redis.
+`pnpm install` also generates the Prisma client. `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`. `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL` and saves each channel's [listings](#listings); re-running it changes nothing (in Docker: `docker compose exec api node dist/seed.js`). The API listens on `http://localhost:3000`, and `GET /health` checks Postgres and Redis.
 
 To run the API in Docker too (it applies migrations on start):
 
@@ -59,6 +59,125 @@ Inject `PROVIDER_CLIENT` for `createOrder` (returns the provider `orderNo`) and 
 Shopee and Lazada sit behind four interfaces in `apps/api/src/channels/channel-adapters.ts` (`ListingPublisher`, `OrderFeed`, `SettlementFeed`, `ReturnFeed`), looked up per channel through `CHANNEL_REGISTRY`; the website has no entry, so there is nothing to push or fetch for it ([ADR 0010](docs/adr/0010-channel-adapters.md)). `CHANNEL_MODE=stub` (the default) serves an in-memory `StubChannel` per channel with canned orders, settlements, returns and signed pushes for tests. Platform clients get a shop's access token from `withShopToken`, which refreshes it under a row lock so a single-use refresh token is never spent twice. Listing fields we do not model come from `LISTING_DEFAULTS` (placeholders).
 
 **Lazada** (`apps/api/src/channels/lazada/`, used when `CHANNEL_MODE=http`): calls `api.lazada.com.my` signed per Lazada's documented scheme for the seller in `LAZADA_SELLER_ID`. `pnpm build && pnpm --filter api lazada:authorize <code>` exchanges a seller's authorization code and saves its tokens; after that `withShopToken` refreshes them, and a warning is logged once the refresh token has under a week left, since refreshing never extends it and the seller must authorize again. Listings over Lazada's limits (2 tiers, 50 values per tier, 60 variations, 15/20-character names and values, no `"^~<>|`) are refused before any call. Orders arrive one item per unit and are grouped into quantities; `markDelivered` uses Lazada's digital-goods delivery. `listUpdatedOrders(since, until)` returns the ids of orders updated in a window through `/orders/get`, splitting the window when it holds more than the 5,100 orders the offset limit reaches, for the poll job of ADR 0012. Finance transactions map to settlement entries by `fee_type` (ADR 0010), and reverse-order amounts, which Lazada sends in cents, are converted to MYR. A `LazadaError` says whether a failure is `retryable` (rate limits, 5xx, timeouts, garbled replies, Lazada-side `ISP` errors) or permanent. Everything is tested against a local HTTP server; no live shop has been called, and the request shapes not shown in Lazada's docs (JSON `payload` for SKU removal and price updates) are unconfirmed.
+
+## Listings
+
+The 570 provider products are grouped into listings by one rule for every channel ([ADR 0008](docs/adr/0008-listing-grouping.md)); only the channel's listing limits change. The rule is the pure function `groupListings(products, limits, pricing)` in `apps/api/src/listings/group-listings.ts`, with the limits in `listing-limits.ts`.
+
+1. **Grids.** Products are split by destination and type (day pass, data plan), and top-tier day passes (Unlimited, or 100GB/Day for Hong Kong & Macau) get a grid of their own: 15 grids of data values × day counts. Top-tier passes never share a listing with the rest, so "unlimited" is findable as its own product.
+2. **Complete blocks.** A listing is a run of neighbouring data values × a run of neighbouring day counts with a variation for every combination, so the title says exactly what is on offer and no buyer meets an option they cannot pick. Tier 1 is Data (`1GB/Day`, `Unlimited`, `10GB`), tier 2 is Days (`1 Day`, `7 Days`).
+3. **Fewest listings.** Each grid is cut by straight cuts into the fewest blocks that pass the limits: a guillotine DP over every sub-block (at most 2,790 per grid; the whole catalogue groups in well under a second). Ties go to cuts along Days only (every listing keeps all its data values and the buyer picks a trip length), then to the most even sizes (the smallest listing as large as possible), then to the earliest cut, so the result is deterministic.
+4. **7× on Shopee** is checked on default prices rounded to the cent. The default price is linear in cost, so the cuts depend on cost ratios, not on the markup or exchange rate.
+5. **Nothing is dropped.** Any single product passes every limit, so all 570 are listed on every channel. A product a longer plan with the same data beats on price is flagged for an admin instead (only the China 1GB data plan for 5 days).
+
+Shopee needs the most listings because 7× binds: data plans split into 1-5GB and 10-50GB, and day passes into trip-length bands. Lazada only splits Hong Kong & Macau's 90-variation day-pass grid (60 at most) into two 45s; the website keeps one listing per grid.
+
+```bash
+pnpm listings:print      # the tables below, from the active products in DATABASE_URL; saves nothing
+pnpm listings:generate   # saves listings and variations for each channel that has none (pnpm db:seed runs it too)
+```
+
+Listings are set up once and never regrouped ([ADR 0006](docs/adr/0006-schema-shape.md)): a product the provider adds later is an unlisted product (`findUnlistedProducts`) for an admin to place. `checkListing(listing, prices, limits)` returns every limit a listing breaks; pricing uses it to reject a Shopee override price past 7×. Platform ids stay empty until the listing is published (DAV-12).
+
+570 active provider products. Prices are default prices: netPriceUsd × markup 1.5 × 4 MYR per USD, rounded to the cent.
+
+### SHOPEE: 36 listings
+
+Limits: 20 values per tier, 50 variations, highest ÷ lowest price ≤ 7×.
+
+| # | Title | Data | Days | Variations | Price (MYR) | Highest ÷ lowest |
+|---|---|---|---|---|---|---|
+| 1 | China eSIM Data Plan 1-5GB, 3-30 Days | 1GB, 3GB, 5GB | 3, 5, 7, 10, 15, 30 | 18 | 7.32–31.44 | 4.30× |
+| 2 | China eSIM Data Plan 10-50GB, 3-30 Days | 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 24 | 43.92–230.40 | 5.25× |
+| 3 | China eSIM Day Pass 1-3GB/Day, 1-4 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4 | 12 | 6.60–39.72 | 6.02× |
+| 4 | China eSIM Day Pass 1-3GB/Day, 5-9 Days | 1GB/Day, 2GB/Day, 3GB/Day | 5, 6, 7, 8, 9 | 15 | 21.12–85.44 | 4.05× |
+| 5 | China eSIM Day Pass 1-3GB/Day, 10-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 10, 12, 15, 20, 25, 30 | 18 | 39.72–276.00 | 6.95× |
+| 6 | China eSIM Day Pass Unlimited, 1-7 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7 | 7 | 20.52–122.88 | 5.99× |
+| 7 | China eSIM Day Pass Unlimited, 8-30 Days | Unlimited | 8, 9, 10, 12, 15, 20, 25, 30 | 8 | 140.40–526.56 | 3.75× |
+| 8 | Hong Kong & Macau eSIM Data Plan 1-5GB, 3-30 Days | 1GB, 3GB, 5GB | 3, 5, 7, 10, 15, 30 | 18 | 5.16–26.88 | 5.21× |
+| 9 | Hong Kong & Macau eSIM Data Plan 10-50GB, 3-30 Days | 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 24 | 30.00–165.48 | 5.52× |
+| 10 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 1-6 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6 | 18 | 6.72–46.56 | 6.93× |
+| 11 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 7-18 Days | 1GB/Day, 2GB/Day, 3GB/Day | 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 | 36 | 22.44–135.00 | 6.02× |
+| 12 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 19-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 36 | 58.92–225.00 | 3.82× |
+| 13 | Hong Kong & Macau eSIM Day Pass 100GB/Day, 1-8 Days | 100GB/Day | 1, 2, 3, 4, 5, 6, 7, 8 | 8 | 16.08–102.60 | 6.38× |
+| 14 | Hong Kong & Macau eSIM Day Pass 100GB/Day, 9-19 Days | 100GB/Day | 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 | 11 | 115.44–236.88 | 2.05× |
+| 15 | Hong Kong & Macau eSIM Day Pass 100GB/Day, 20-30 Days | 100GB/Day | 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 11 | 249.36–372.36 | 1.49× |
+| 16 | Singapore eSIM Data Plan 1-5GB, 3-30 Days | 1GB, 3GB, 5GB | 3, 5, 7, 10, 15, 30 | 18 | 8.88–27.00 | 3.04× |
+| 17 | Singapore eSIM Data Plan 10-50GB, 3-30 Days | 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 24 | 30.96–176.88 | 5.71× |
+| 18 | Singapore eSIM Day Pass 1-3GB/Day, 1-3 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3 | 9 | 4.68–25.08 | 5.36× |
+| 19 | Singapore eSIM Day Pass 1-3GB/Day, 4-9 Days | 1GB/Day, 2GB/Day, 3GB/Day | 4, 5, 6, 7, 8, 9 | 18 | 15.36–72.96 | 4.75× |
+| 20 | Singapore eSIM Day Pass 1-3GB/Day, 10-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 10, 12, 15, 20, 25, 30 | 18 | 34.44–235.80 | 6.85× |
+| 21 | Singapore eSIM Day Pass Unlimited, 1-7 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7 | 7 | 16.20–86.04 | 5.31× |
+| 22 | Singapore eSIM Day Pass Unlimited, 8-30 Days | Unlimited | 8, 9, 10, 12, 15, 20, 25, 30 | 8 | 98.28–368.52 | 3.75× |
+| 23 | Thailand eSIM Data Plan 1-5GB, 3-30 Days | 1GB, 3GB, 5GB | 3, 5, 7, 10, 15, 30 | 18 | 8.88–27.00 | 3.04× |
+| 24 | Thailand eSIM Data Plan 10-50GB, 3-30 Days | 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 24 | 30.96–176.88 | 5.71× |
+| 25 | Thailand eSIM Day Pass 1-3GB/Day, 1-3 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3 | 9 | 4.68–25.08 | 5.36× |
+| 26 | Thailand eSIM Day Pass 1-3GB/Day, 4-9 Days | 1GB/Day, 2GB/Day, 3GB/Day | 4, 5, 6, 7, 8, 9 | 18 | 15.36–72.96 | 4.75× |
+| 27 | Thailand eSIM Day Pass 1-3GB/Day, 10-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 10, 12, 15, 20, 25, 30 | 18 | 34.44–235.80 | 6.85× |
+| 28 | Thailand eSIM Day Pass Unlimited, 1-7 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7 | 7 | 16.20–86.04 | 5.31× |
+| 29 | Thailand eSIM Day Pass Unlimited, 8-30 Days | Unlimited | 8, 9, 10, 12, 15, 20, 25, 30 | 8 | 98.28–368.52 | 3.75× |
+| 30 | Vietnam eSIM Data Plan 1-5GB, 3-30 Days | 1GB, 3GB, 5GB | 3, 5, 7, 10, 15, 30 | 18 | 7.56–37.92 | 5.02× |
+| 31 | Vietnam eSIM Data Plan 10-50GB, 3-30 Days | 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 24 | 43.92–246.36 | 5.61× |
+| 32 | Vietnam eSIM Day Pass 1-3GB/Day, 1-4 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4 | 12 | 7.20–42.48 | 5.90× |
+| 33 | Vietnam eSIM Day Pass 1-3GB/Day, 5-9 Days | 1GB/Day, 2GB/Day, 3GB/Day | 5, 6, 7, 8, 9 | 15 | 23.16–92.04 | 3.97× |
+| 34 | Vietnam eSIM Day Pass 1-3GB/Day, 10-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 10, 12, 15, 20, 25, 30 | 18 | 44.76–306.96 | 6.86× |
+| 35 | Vietnam eSIM Day Pass Unlimited, 1-7 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7 | 7 | 26.52–119.40 | 4.50× |
+| 36 | Vietnam eSIM Day Pass Unlimited, 8-30 Days | Unlimited | 8, 9, 10, 12, 15, 20, 25, 30 | 8 | 136.44–482.04 | 3.53× |
+
+<details>
+<summary><b>LAZADA: 16 listings</b></summary>
+
+Limits: 50 values per tier, 60 variations, no price-ratio limit.
+
+| # | Title | Data | Days | Variations | Price (MYR) | Highest ÷ lowest |
+|---|---|---|---|---|---|---|
+| 1 | China eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 7.32–230.40 | 31.48× |
+| 2 | China eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 6.60–276.00 | 41.82× |
+| 3 | China eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 20.52–526.56 | 25.66× |
+| 4 | Hong Kong & Macau eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 5.16–165.48 | 32.07× |
+| 5 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 1-15 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 | 45 | 6.72–114.84 | 17.09× |
+| 6 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 16-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 45 | 49.68–225.00 | 4.53× |
+| 7 | Hong Kong & Macau eSIM Day Pass 100GB/Day, 1-30 Days | 100GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 30 | 16.08–372.36 | 23.16× |
+| 8 | Singapore eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 8.88–176.88 | 19.92× |
+| 9 | Singapore eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 4.68–235.80 | 50.38× |
+| 10 | Singapore eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 16.20–368.52 | 22.75× |
+| 11 | Thailand eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 8.88–176.88 | 19.92× |
+| 12 | Thailand eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 4.68–235.80 | 50.38× |
+| 13 | Thailand eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 16.20–368.52 | 22.75× |
+| 14 | Vietnam eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 7.56–246.36 | 32.59× |
+| 15 | Vietnam eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 7.20–306.96 | 42.63× |
+| 16 | Vietnam eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 26.52–482.04 | 18.18× |
+
+</details>
+
+<details>
+<summary><b>WEBSITE: 15 listings</b></summary>
+
+Limits: no values per tier limit, no variations limit, no price-ratio limit.
+
+| # | Title | Data | Days | Variations | Price (MYR) | Highest ÷ lowest |
+|---|---|---|---|---|---|---|
+| 1 | China eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 7.32–230.40 | 31.48× |
+| 2 | China eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 6.60–276.00 | 41.82× |
+| 3 | China eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 20.52–526.56 | 25.66× |
+| 4 | Hong Kong & Macau eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 5.16–165.48 | 32.07× |
+| 5 | Hong Kong & Macau eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 90 | 6.72–225.00 | 33.48× |
+| 6 | Hong Kong & Macau eSIM Day Pass 100GB/Day, 1-30 Days | 100GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 | 30 | 16.08–372.36 | 23.16× |
+| 7 | Singapore eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 8.88–176.88 | 19.92× |
+| 8 | Singapore eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 4.68–235.80 | 50.38× |
+| 9 | Singapore eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 16.20–368.52 | 22.75× |
+| 10 | Thailand eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 8.88–176.88 | 19.92× |
+| 11 | Thailand eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 4.68–235.80 | 50.38× |
+| 12 | Thailand eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 16.20–368.52 | 22.75× |
+| 13 | Vietnam eSIM Data Plan 1-50GB, 3-30 Days | 1GB, 3GB, 5GB, 10GB, 20GB, 30GB, 50GB | 3, 5, 7, 10, 15, 30 | 42 | 7.56–246.36 | 32.59× |
+| 14 | Vietnam eSIM Day Pass 1-3GB/Day, 1-30 Days | 1GB/Day, 2GB/Day, 3GB/Day | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 45 | 7.20–306.96 | 42.63× |
+| 15 | Vietnam eSIM Day Pass Unlimited, 1-30 Days | Unlimited | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30 | 15 | 26.52–482.04 | 18.18× |
+
+</details>
+
+### Flagged products (listed on every channel; an admin should reprice)
+
+- `A-0047-ES-AU-MQ-T-K7-5D/60D-1GB`: China Data Plan 1GB, 5 Days costs MYR 8.76, more than 7 Days at MYR 8.40
 
 ## Async work
 

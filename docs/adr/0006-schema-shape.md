@@ -3,7 +3,7 @@
 The rules that shape the Prisma schema beyond ADRs 0001–0004, each with its reason.
 
 - **One row per eSIM.** Each unit of an order item is bought, delivered and refunded on its own (an order of 3 can have 1 refunded), and the provider sells exactly one eSIM per call.
-- **A variation stores only an override price; the default price is computed when read** from the provider product's cost, the markup and the USD→MYR rate. Changing the markup or rate then rewrites nothing and no stored default can go stale. Order items copy the unit price at sale, and each price push records the value it sent.
+- **A variation stores only an override price; the default price is computed when read** from the provider product's cost, the markup and the USD→MYR rate. Changing the markup or rate then rewrites nothing and no stored default can go stale. Order items copy the unit price at sale, and each price push records the value it sent. How price changes are queued and rounded is in ADR 0011.
 - **Pricing config is a single row.** Orders keep their own exchange rate and unit prices, so a history of the config would never be read.
 - **Order status is derived, not stored,** from its eSIMs and refunds. With partial refunds a stored status drifts out of sync. Only the channel's raw status is kept, for reconciliation.
 - **An eSIM's own state (pending, purchasing, issued, delivered, failed, refunded) is kept apart from the provider's order and profile statuses.** A late provider event can update what the provider reports but can never move a refunded eSIM back to active; refunds read the provider's statuses to tell "before activation" from "after use".
