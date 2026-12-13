@@ -3,19 +3,20 @@ import { z } from 'zod';
 /** Injection token for the provider client (HTTP in production, stub in tests and local runs). */
 export const PROVIDER_CLIENT = Symbol('PROVIDER_CLIENT');
 
+// The provider may send null for what it has not filled in yet (e.g. qrCode before the eSIM is issued).
 export const orderInfoSchema = z.object({
   orderNo: z.string().min(1),
   channelOrderNo: z.string(),
-  productCode: z.string().optional(),
-  orderType: z.string().optional(),
-  orderStatus: z.string().optional(),
-  profileStatus: z.string().optional(),
-  qrCode: z.string().optional(),
-  latestActivationTime: z.string().optional(),
-  createdTime: z.string().optional(),
+  productCode: z.string().nullish(),
+  orderType: z.string().nullish(),
+  orderStatus: z.string().nullish(),
+  profileStatus: z.string().nullish(),
+  qrCode: z.string().nullish(),
+  latestActivationTime: z.string().nullish(),
+  createdTime: z.string().nullish(),
   cardInfo: z
-    .object({ iccid: z.string().optional(), imsi: z.string().optional(), msisdn: z.string().optional() })
-    .optional(),
+    .object({ iccid: z.string().nullish(), imsi: z.string().nullish(), msisdn: z.string().nullish() })
+    .nullish(),
 });
 
 /** One provider order (§5.2 OrderInfo); unknown fields are dropped. */

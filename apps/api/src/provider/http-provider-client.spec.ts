@@ -168,15 +168,38 @@ describe('HttpProviderClient', () => {
       await expect(client().createOrder('A', 'C-1', 'k-1')).rejects.toMatchObject({ retryable: false, code: '1003' });
     });
 
-    it('fails the call when the token request is refused', async () => {
+    it('treats a refused token request as retryable, since no order reached the provider', async () => {
       reply('/oauth/token', fail('2001'));
 
-      await expect(client().createOrder('A', 'C-1', 'k-1')).rejects.toMatchObject({ retryable: false, code: '2001' });
+      await expect(client().createOrder('A', 'C-1', 'k-1')).rejects.toMatchObject({ retryable: true, code: '2001' });
       expect(callsTo('/eSIMApi/v2/order/create')).toHaveLength(0);
+    });
+
+    it('reads the error code of a non-2xx reply', async () => {
+      reply('/oauth/token', token('tok-1'));
+      reply('/eSIMApi/v2/order/create', { ...fail('1003'), status: 400 });
+
+      await expect(client().createOrder('A', 'C-1', 'k-1')).rejects.toMatchObject({ retryable: false, code: '1003' });
+    });
+
+    it('replaces the token when code 2003 comes with HTTP 401', async () => {
+      reply('/oauth/token', token('tok-1'), token('tok-2'));
+      reply('/eSIMApi/v2/order/create', { ...fail('2003'), status: 401 }, ok({ orderNo: 'PV1' }));
+
+      expect(await client().createOrder('A', 'C-1', 'k-1')).toBe('PV1');
+      expect(callsTo('/oauth/token')).toHaveLength(2);
     });
   });
 
   describe('findOrders', () => {
+    it('accepts null for fields the provider has not filled in yet', async () => {
+      const order = { orderNo: 'PV1', channelOrderNo: 'SHP-1-1', qrCode: null, cardInfo: null, orderStatus: null };
+      reply('/oauth/token', token('tok-1'));
+      reply('/eSIMApi/v2/order/orders', ok({ list: [order] }));
+
+      expect(await client().findOrders({ orderNo: 'PV1' })).toEqual([order]);
+    });
+
     it('looks orders up by channelOrderNo and returns them without unknown fields', async () => {
       const order = {
         orderNo: 'PV1',

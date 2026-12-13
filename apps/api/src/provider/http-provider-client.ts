@@ -80,17 +80,28 @@ export class HttpProviderClient implements ProviderClient {
   }
 
   private async fetchToken(): Promise<CachedToken> {
-    const data = await this.post('/oauth/token', {
-      accountId: this.env.PROVIDER_ACCOUNT_ID,
-      secret: this.env.PROVIDER_SECRET,
-    });
+    let data: unknown;
+    try {
+      data = await this.post('/oauth/token', {
+        accountId: this.env.PROVIDER_ACCOUNT_ID,
+        secret: this.env.PROVIDER_SECRET,
+      });
+    } catch (error) {
+      // No order reached the provider, so a refused login (wrong secret, blocked account) must
+      // never fail a purchase for good; the worker retries until the config is fixed.
+      if (error instanceof ProviderError && !error.retryable) {
+        throw new ProviderError(error.message, true, error.code, error.subCode);
+      }
+      throw error;
+    }
     const { accessToken, expires } = parseData(tokenSchema, data, 'oauth/token');
     return { accessToken, expiresAt: Date.now() + expires * 1000 - TOKEN_EXPIRY_MARGIN_MS };
   }
 
   /** POSTs and unwraps the envelope. Timeouts, network errors and malformed replies are retryable. */
   private async post(path: string, body: object, accessToken?: string): Promise<unknown> {
-    let payload: unknown;
+    let status: number;
+    let text: string;
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {
         method: 'POST',
@@ -101,18 +112,32 @@ export class HttpProviderClient implements ProviderClient {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      if (!response.ok) throw new ProviderError(`Provider ${path} returned HTTP ${response.status}`, true);
-      payload = await response.json();
+      status = response.status;
+      text = await response.text();
     } catch (error) {
-      if (error instanceof ProviderError) throw error;
       throw new ProviderError(`Provider ${path} failed: ${error instanceof Error ? error.message : String(error)}`, true);
     }
 
-    const envelope = parseData(envelopeSchema, payload, path);
-    if (envelope.code !== '0000') {
-      throw errorFromEnvelope(envelope.code, envelope.msg ?? '', envelope.subCode ?? '', envelope.subMsg ?? '');
+    // The spec does not say which HTTP status errors come with (a 401 may carry code 2003),
+    // so a readable error code wins over the status.
+    const envelope = envelopeSchema.safeParse(parseJson(text));
+    if (envelope.success && envelope.data.code !== '0000') {
+      const { code, msg, subCode, subMsg } = envelope.data;
+      throw errorFromEnvelope(code, msg ?? '', subCode ?? '', subMsg ?? '');
     }
-    return envelope.data;
+    if (status < 200 || status >= 300) throw new ProviderError(`Provider ${path} returned HTTP ${status}`, true);
+    if (!envelope.success) {
+      throw new ProviderError(`Provider ${path} sent an unexpected response: ${z.prettifyError(envelope.error)}`, true);
+    }
+    return envelope.data.data;
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 

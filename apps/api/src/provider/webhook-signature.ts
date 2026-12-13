@@ -26,7 +26,11 @@ export function signWebhook(body: Record<string, unknown>, secret: string): stri
   return createHash('md5').update(`${secret}${signingString(body)}${secret}`).digest('hex');
 }
 
-/** True when the body's `sign` matches; compares in constant time. */
+/**
+ * True when the body's `sign` matches; compares in constant time. A match does not prove the
+ * body's shape: §7.5 joins key and value with no separator, so `{ code: '0000' }` and
+ * `{ code0: '000' }` sign the same. Check the body with a strict zod schema after this passes.
+ */
 export function verifyWebhook(body: unknown, secret: string): boolean {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
   const given = (body as Record<string, unknown>).sign;

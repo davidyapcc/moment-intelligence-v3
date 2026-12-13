@@ -11,3 +11,5 @@ The provider's signature (§7.5) flattens nested objects with dot paths but does
 ## Consequences
 
 If the real provider uses another rule, every `eventType` 4 and 5 webhook fails verification while `eventType` 1 (no arrays) still passes. That failure is loud, not silent, and the rule lives in one function (`flatten` in `provider/webhook-signature.ts`), so switching it is a one-line change once the provider confirms its rule.
+
+The provider's rule itself joins keys and values with no separator, so two different bodies can share a signature (`{ code: "0000" }` and `{ code0: "000" }`). A valid signature therefore proves who sent the values, not the body's shape: the webhook handler validates the body with a strict zod schema after the signature passes.
