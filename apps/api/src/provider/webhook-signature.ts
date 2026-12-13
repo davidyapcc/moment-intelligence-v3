@@ -14,7 +14,7 @@ function flatten(value: unknown, path: string): string[] {
   return [`${path}${String(value)}`];
 }
 
-/** The string §7.5 hashes, without the secret: `bar2foo1foo_bar3foobar4` for the spec's example. */
+/** The string §7.5 hashes, without the secret (the spec's example is checked in webhook-signature.spec.ts). */
 export function signingString(body: Record<string, unknown>): string {
   const { sign: _, ...fields } = body;
   // Default sort compares UTF-16 code units, which is ASCII order for ASCII keys.
