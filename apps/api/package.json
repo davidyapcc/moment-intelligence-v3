@@ -9,6 +9,7 @@
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main.js",
     "db:migrate": "prisma migrate deploy",
+    "db:seed": "node --env-file-if-exists=../../.env dist/seed.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
