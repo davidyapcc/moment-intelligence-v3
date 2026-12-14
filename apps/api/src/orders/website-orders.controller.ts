@@ -15,6 +15,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '../generated/prisma/client.js';
 import { parseRequest } from '../http/parse-request.js';
+import { WEBSITE_ON_SALE } from '../listings/website-on-sale.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NO_SUCH_ORDER, Refunds } from '../refunds/refunds.js';
 import { OrderIntake } from './order-intake.js';
@@ -139,7 +140,7 @@ export class WebsiteOrdersController {
 
   private async create({ orderNo, buyer, items }: PlaceOrder): Promise<{ isNew: boolean }> {
     const onSale = await this.prisma.variation.findMany({
-      where: { id: { in: items.map((item) => item.variationId) }, channel: 'WEBSITE', providerProduct: { status: 'ACTIVE' } },
+      where: { id: { in: items.map((item) => item.variationId) }, ...WEBSITE_ON_SALE },
       select: { id: true },
     });
     const missing = items.filter((item) => !onSale.some((variation) => variation.id === item.variationId));

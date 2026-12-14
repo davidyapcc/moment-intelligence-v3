@@ -387,6 +387,7 @@ Vitest runs two projects:
 | Profit per order, settlement sync, FX rounding, the report's split, day boundary and refund rate | `test/profit`, `test/profit-report`, `src/profit` |
 | Provider client, signatures, Shopee and Lazada clients against a local HTTP server | `src/provider`, `src/channels` |
 | The admin's read routes | `test/admin-reads` |
+| The website's public listing route | `test/website-listings` |
 | Refund approval and provider credit through the admin UI; the host name check | `apps/admin/e2e` |
 
 Not covered: no live provider or shop has been called, and `pnpm demo` is a walkthrough, not part of `pnpm test`.
@@ -478,6 +479,7 @@ With `CHANNEL_MODE=stub` the published items live in the app's memory: after a r
 
 | Route | What it does |
 |---|---|
+| `GET /listings` | The website's shop page, public and read-only: each website listing's `id`, `title`, `tiers` and `variations` (`id` to order, `tierValues`, `priceMyr`). Discontinued products are left out, as is a listing with nothing on sale. |
 | `POST /orders` | Website order: `{ orderNo, buyer: { name, email }, items: [{ variationId, quantity }] }`, up to 10 items of quantity 1-10. 201; the same body again is 200 with the stored order; a different body under the same `orderNo` is 409. |
 | `POST /webhooks/shopee`, `POST /webhooks/lazada` | Marketplace push: checks the signature (401), stores it once and queues the fetch. |
 | `POST /admin/esims/:id/retry` | Buys again, with a new key, for an eSIM whose purchase failed (admin key; 202, or 409 if it did not fail). |

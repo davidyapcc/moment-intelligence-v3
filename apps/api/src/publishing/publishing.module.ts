@@ -6,11 +6,12 @@ import { QueueModule } from '../queue/queue.module.js';
 import { AdminListingsController } from './admin-listings.controller.js';
 import { LazadaListingsProcessor, ShopeeListingsProcessor } from './listing-processors.js';
 import { ListingSync } from './listing-sync.js';
+import { WebsiteListingsController } from './website-listings.controller.js';
 
-/** Publishes listings to Shopee and Lazada and pushes their price changes (ADR 0014). */
+/** Shows listings, publishes them to Shopee and Lazada and pushes their price changes (ADR 0014). */
 @Module({
   imports: [QueueModule],
-  controllers: [AdminListingsController],
+  controllers: [AdminListingsController, WebsiteListingsController],
   providers: [ListingSync, ShopeeListingsProcessor, LazadaListingsProcessor],
 })
 export class PublishingModule implements OnApplicationBootstrap {
