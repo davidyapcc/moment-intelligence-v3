@@ -18,6 +18,9 @@ export const SETTLEMENT_SOURCE = { SHOPEE: 'SHOPEE_ESCROW', LAZADA: 'LAZADA_FINA
   SettlementSource
 >;
 
+/** The raw status (Order.channelStatus) each platform gives a wholly cancelled order. */
+export const CANCELLED_STATUS = { SHOPEE: 'CANCELLED', LAZADA: 'canceled' } as const satisfies Record<MarketplaceChannel, string>;
+
 // ---------------------------------------------------------------------------
 // ListingPublisher
 // ---------------------------------------------------------------------------

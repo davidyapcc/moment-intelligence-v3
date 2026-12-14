@@ -385,7 +385,7 @@ Not covered: no live provider or shop has been called, and `pnpm demo` is a walk
 - **FX:** each order keeps the USD→MYR rate configured when it was placed; each USD entry is rounded half-up to 2 decimals before summing ([ADR 0016](docs/adr/0016-profit-per-order.md)). Default price = `netPriceUsd × 1.5 × 4.00`, configurable.
 - Marketplace buyer refunds are already netted in Shopee's escrow and Lazada's finance figures, so they are shown, not subtracted again.
 - A marketplace figure is an estimate until the platform settles. A unit that failed and was never retried or refunded keeps its income, so profit is overstated until an admin acts.
-- **Report:** destination is the provider's country group, the day is Malaysian, and order-level money is split across items by sale value. That includes website buyer refunds, so in an order mixing destinations a refund is spread across all of them, not only the refunded one ([ADR 0017](docs/adr/0017-profit-report.md)).
+- **Report:** destination is the provider's country group, the day is Malaysian, and order-level money is split across items by sale value. A website buyer refund goes only to the eSIMs it names; a marketplace's refund figure names none, so in an order mixing destinations it is spread across all of them ([ADR 0017](docs/adr/0017-profit-report.md)).
 
 ## 7. Next steps
 
@@ -523,7 +523,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 
 **FX.** USD entries are converted at the USD→MYR rate configured when the order was placed (`Order.fxRateUsdMyr`, returned as `fxRateUsdMyr`), so later rate changes never rewrite an order. Each entry is rounded half-up to 2 decimals, then the entries are summed.
 
-**Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount.
+**Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount. An order with no entry from the platform, not even the estimate, as after a cancellation, says so there instead.
 
 **Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed once, leaving costs, credits and final figures; what a later sync records stays.
 
@@ -535,7 +535,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 | `GET /admin/orders/profit?from&to&channel&page&limit` | The same per order, newest first. `from` and `to` are days in Malaysia, both included; 50 a page, 100 at most. |
 | `POST /admin/orders/:id/settlement/sync` | Fetches one order now and returns its profit, with `result`: `UPDATED`, `NOTHING_YET`, `ALREADY_FINAL`, `NOT_COMPLETED` or `TOO_OLD` (a Lazada order over 179 days old). 409 for a website order, 502 if the platform fails. |
 
-`isFinal` is true when the order has entries, all of them final, and no refunded eSIM that was bought still waits for its credit. An eSIM never bought costs nothing and awaits none.
+`isFinal` is true when the order has entries, all of them final, and no refunded eSIM that was bought still waits for its credit. An eSIM never bought costs nothing and awaits none. A website order is also not final while an eSIM is still to be bought or has failed (retry or refund it); a refunded eSIM whose purchase the provider accepted and has not reported on counts as still being bought. A cancelled marketplace order with no entries is final once no purchase is running.
 
 The three refund cases show up as amounts: before activation the buyer refund equals the price and the credit usually the cost; after use both are smaller, and a credit of 0 leaves the cost as a loss; a partial refund does either for some eSIMs only.
 
@@ -544,7 +544,9 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 - A marketplace figure is an estimate until the platform settles, which can take days or weeks.
 - The extra fetch after a refund runs at approval, retried for about an hour. A platform that books the refund later is listed in `infoLines` but, once figures are final, not in the entries. So is a refund on a Lazada order over 179 days old.
 - A unit that failed and was neither retried nor refunded keeps its income with no cost.
-- `isFinal` can be true while eSIMs are still being bought: their cost is not an entry until they are issued.
+- A marketplace order can be `isFinal` once the platform's figures are, while an eSIM is still being bought or has failed.
+- A refunded eSIM whose create call got no answer is not waited for, so its order can count as final until the webhook adds the cost. A webhook that never arrives for an accepted purchase leaves its order not final.
+- Before the first settlement sync, a marketplace refund's information line says it is included in the platform's figures although only the estimate exists, which takes no refund off.
 - A double purchase counts one cost only; the eSIM is flagged for the provider.
 - The backfills give orders from before this feature their eSIM costs and an order-total income. A marketplace one stays an estimate if it is over 90 days old, until an admin syncs it.
 - Orders over 90 days old stop syncing; use the admin sync. A Lazada order over 179 days old cannot be fetched at all, as the adapter would get only part of its transactions, so it keeps what it has. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
@@ -560,6 +562,6 @@ pnpm report:profit --from 2026-01-01 --to 2026-01-31 --channel SHOPEE
 `GET /admin/reports/profit?from&to&channel` (admin key) returns the same rows; all three filters are optional, and `from` and `to` are Malaysian days, both included.
 
 - **Row:** day the order was placed (Malaysia time), channel, destination (`countryGroup`, so a regional plan is one destination).
-- **Money:** `income`, `fees`, `buyer refunds`, `eSIM cost`, `provider credit` and `profit` in MYR, from the same per-order figures as [Profit](#profit). Order-level money is split across items by `unitPriceMyr × quantity`, the rounding remainder to the largest; each eSIM's cost and credit go to its own destination.
+- **Money:** `income`, `fees`, `buyer refunds`, `eSIM cost`, `provider credit` and `profit` in MYR, from the same per-order figures as [Profit](#profit). A website buyer refund is split across the eSIMs it names; the other order-level money is split across items by `unitPriceMyr × quantity`, the rounding remainder to the largest; each eSIM's cost and credit go to its own destination.
 - **Refund rate:** refunded eSIMs that were bought ÷ eSIMs bought.
-- **Not final:** how many of the row's orders are not `isFinal`, as [Profit](#profit) defines it. Estimates are included. Two limits come with that definition: an order whose eSIMs are still being bought (or failed and not yet retried) can count as final although its cost is not in yet, and a cancelled order that never bought anything stays not final.
+- **Not final:** how many of the row's orders are not `isFinal`, as [Profit](#profit) defines it. Estimates are included.

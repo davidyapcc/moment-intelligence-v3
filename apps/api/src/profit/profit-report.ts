@@ -6,7 +6,7 @@ import { Channel, SettlementKind } from '../generated/prisma/enums.js';
 import { sum } from '../refunds/refund-records.js';
 import { wasBought } from '../refunds/refunds.js';
 import { malaysianDay, placedBetween } from './malaysian-day.js';
-import { PROFIT_INCLUDE, toOrderProfit } from './order-profit.js';
+import { PROFIT_INCLUDE, toOrderProfit, type ProfitOrder } from './order-profit.js';
 
 /** What `GET /admin/reports/profit` and `pnpm report:profit` can be narrowed by. */
 export const reportQuerySchema = z.object({
@@ -16,19 +16,6 @@ export const reportQuerySchema = z.object({
 });
 
 export type ReportQuery = z.infer<typeof reportQuerySchema>;
-
-const REPORT_INCLUDE = {
-  ...PROFIT_INCLUDE,
-  items: {
-    orderBy: { id: 'asc' },
-    include: {
-      variation: { select: { providerProduct: { select: { countryGroup: true } } } },
-      esims: { select: { id: true, status: true, iccid: true, providerPurchases: { where: { iccid: { not: null } }, select: { id: true } } } },
-    },
-  },
-} satisfies Prisma.OrderInclude;
-
-export type ReportOrder = Prisma.OrderGetPayload<{ include: typeof REPORT_INCLUDE }>;
 
 export interface ProfitReportRow {
   day: string;
@@ -70,23 +57,33 @@ interface Part {
   destination: string;
   isFinal: boolean;
   money: { kind: SettlementKind; amount: Prisma.Decimal }[];
-  esims: ReportOrder['items'][number]['esims'];
+  esims: ProfitOrder['items'][number]['esims'];
 }
 
-function partsOf(order: ReportOrder): Part[] {
+function partsOf(order: ProfitOrder): Part[] {
   const { entries, isFinal } = toOrderProfit(order);
   // Never paid: nothing was earned or spent.
   if (entries.length === 0 && order.items.every((item) => item.esims.length === 0)) return [];
 
   const saleValues = order.items.map((item) => item.unitPriceMyr.times(item.quantity));
-  // Money for the whole order is split across the items, each kind on its own so every column adds up.
-  const orderShares = KINDS.map((kind) => ({
-    kind,
-    shares: splitByShare(
-      sum(entries.filter((entry) => entry.esimId === null && entry.kind === kind).map((entry) => new Prisma.Decimal(entry.amountMyr))),
-      saleValues,
-    ),
-  }));
+  // A website refund names its eSIMs, so each one's money is split across those alone (ADR 0017).
+  const namedRefunds =
+    order.channel === 'WEBSITE'
+      ? order.refunds.map((refund) => {
+          const named = new Set(refund.items.map((refundItem) => refundItem.esimId));
+          const values = order.items.map((item) => item.unitPriceMyr.times(item.esims.filter((esim) => named.has(esim.id)).length));
+          return splitByShare(refund.buyerRefundMyr.negated(), values);
+        })
+      : [];
+  // The rest of the money for the whole order is split across all items, each kind on its own so every column adds up.
+  const orderShares = KINDS.map((kind) => {
+    const total = sum(
+      entries.filter((entry) => entry.esimId === null && entry.kind === kind).map((entry) => new Prisma.Decimal(entry.amountMyr)),
+    );
+    const named = order.items.map((_, index) => (kind === 'BUYER_REFUND' ? sum(namedRefunds.map((shares) => shares[index]!)) : ZERO));
+    const rest = splitByShare(total.minus(sum(named)), saleValues);
+    return { kind, shares: rest.map((share, index) => share.plus(named[index]!)) };
+  });
 
   const itemParts = order.items.map((item, index) => {
     const esimIds = new Set(item.esims.map((esim) => esim.id));
@@ -118,7 +115,9 @@ function toRow(parts: Part[]): ProfitReportRow {
   const { day, channel, destination } = parts[0]!;
   const money = parts.flatMap((part) => part.money);
   const esims = parts.flatMap((part) => part.esims);
-  const bought = esims.filter(wasBought);
+  const bought = esims.filter(({ iccid, providerPurchases }) =>
+    wasBought({ iccid, providerPurchases: providerPurchases.filter((purchase) => purchase.iccid !== null) }),
+  );
   const refunded = bought.filter((esim) => esim.status === 'REFUNDED');
   const totalOf = (list: Part['money']) => sum(list.map((line) => line.amount)).toFixed(2);
   return {
@@ -139,13 +138,13 @@ function toRow(parts: Part[]): ProfitReportRow {
 }
 
 /** Profit by day × channel × destination, in that order (ADR 0017). Each order's figures are DAV-14's. */
-export function buildProfitReport(orders: ReportOrder[]): ProfitReportRow[] {
+export function buildProfitReport(orders: ProfitOrder[]): ProfitReportRow[] {
   const groups = Map.groupBy(orders.flatMap(partsOf), (part) => `${part.day} ${part.channel} ${part.destination}`);
   return [...groups].toSorted(([a], [b]) => a.localeCompare(b)).map(([, parts]) => toRow(parts));
 }
 
 export async function profitReport(db: Prisma.TransactionClient, { from, to, channel }: ReportQuery): Promise<ProfitReportRow[]> {
   // shortcut: loads every matching order and sums in code; aggregate in SQL (or keep daily totals) once a range outgrows memory.
-  const orders = await db.order.findMany({ where: { channel, placedAt: placedBetween(from, to) }, include: REPORT_INCLUDE });
+  const orders = await db.order.findMany({ where: { channel, placedAt: placedBetween(from, to) }, include: PROFIT_INCLUDE });
   return buildProfitReport(orders);
 }

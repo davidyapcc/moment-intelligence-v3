@@ -90,6 +90,15 @@ describe('GET /admin/reports/profit', () => {
     await entry(mixed.orderId, 'BUYER_REFUND', '-10.00');
     for (const esimId of mixed.esimIds) await eSimEntry(mixed.orderId, esimId, 'ESIM_COST', '-2.00');
     await eSimEntry(mixed.orderId, mixed.esimIds[2]!, 'PROVIDER_CREDIT', '1.50');
+    await prisma.refund.create({
+      data: {
+        channel: 'WEBSITE',
+        orderId: mixed.orderId,
+        status: 'APPROVED',
+        buyerRefundMyr: '10.00',
+        items: { create: [{ esimId: mixed.esimIds[2]!, providerCreditUsd: '1.50' }] },
+      },
+    });
 
     // Still 1 February: a Shopee estimate, nothing bought yet.
     const estimate = await storeOrder('SHOPEE', '2026-02-01T15:59:59Z', [
@@ -129,9 +138,9 @@ describe('GET /admin/reports/profit', () => {
           destination: 'HK|MO',
           orders: 1,
           notFinalOrders: 0,
-          // Two thirds of the order's money, both eSIMs' costs and the credit.
-          totals: { ...noMoney, CHANNEL_INCOME: '20.00', BUYER_REFUND: '-6.67', ESIM_COST: '-16.00', PROVIDER_CREDIT: '6.00' },
-          profitMyr: '3.33',
+          // Two thirds of the income, both eSIMs' costs, and the whole refund and credit of its refunded eSIM.
+          totals: { ...noMoney, CHANNEL_INCOME: '20.00', BUYER_REFUND: '-10.00', ESIM_COST: '-16.00', PROVIDER_CREDIT: '6.00' },
+          profitMyr: '0.00',
           esimsBought: 2,
           esimsRefunded: 1,
           refundRate: 0.5,
@@ -142,8 +151,8 @@ describe('GET /admin/reports/profit', () => {
           destination: 'TH',
           orders: 1,
           notFinalOrders: 0,
-          totals: { ...noMoney, CHANNEL_INCOME: '10.00', BUYER_REFUND: '-3.33', ESIM_COST: '-8.00' },
-          profitMyr: '-1.33',
+          totals: { ...noMoney, CHANNEL_INCOME: '10.00', ESIM_COST: '-8.00' },
+          profitMyr: '2.00',
           esimsBought: 1,
           esimsRefunded: 0,
           refundRate: 0,

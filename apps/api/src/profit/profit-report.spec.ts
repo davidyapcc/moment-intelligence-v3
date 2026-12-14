@@ -1,5 +1,6 @@
 import { Prisma } from '../generated/prisma/client.js';
-import { buildProfitReport, splitByShare, type ReportOrder } from './profit-report.js';
+import type { ProfitOrder } from './order-profit.js';
+import { buildProfitReport, splitByShare } from './profit-report.js';
 
 const money = (value: string) => new Prisma.Decimal(value);
 const split = (amount: string, ...weights: string[]) => splitByShare(money(amount), weights.map(money)).map((share) => share.toFixed(2));
@@ -20,7 +21,7 @@ const item = (destination: string, unitPriceMyr: string, esims: EsimSpec[]) => (
     id,
     status,
     iccid: isBought && !isBoughtOnPurchaseOnly ? `iccid-${id}` : null,
-    providerPurchases: isBoughtOnPurchaseOnly ? [{ id }] : [],
+    providerPurchases: isBoughtOnPurchaseOnly ? [{ status: 'ISSUED', iccid: `iccid-${id}` }] : [],
   })),
 });
 
@@ -33,13 +34,20 @@ const entry = (kind: string, amount: string, extra: { currency?: string; esimId?
   isFinal: extra.isFinal ?? true,
 });
 
+/** An approved refund of these eSIMs, its credit already recorded. */
+const refund = (buyerRefundMyr: string, ...esimIds: number[]) => ({
+  id: 1,
+  buyerRefundMyr: money(buyerRefundMyr),
+  items: esimIds.map((esimId) => ({ esimId, status: 'APPROVED', providerCreditUsd: money('0'), esim: { iccid: null, providerPurchases: [] } })),
+});
+
 let nextOrderId = 0;
 
 function order(
   items: ReturnType<typeof item>[],
   settlementEntries: ReturnType<typeof entry>[],
-  { channel = 'WEBSITE', placedAt = '2026-03-10T04:00:00Z', fxRateUsdMyr = '4' } = {},
-): ReportOrder {
+  { channel = 'WEBSITE', placedAt = '2026-03-10T04:00:00Z', fxRateUsdMyr = '4', refunds = [] as ReturnType<typeof refund>[] } = {},
+): ProfitOrder {
   nextOrderId += 1;
   return {
     id: nextOrderId,
@@ -49,8 +57,8 @@ function order(
     fxRateUsdMyr: money(fxRateUsdMyr),
     items,
     settlementEntries,
-    refunds: [],
-  } as unknown as ReportOrder;
+    refunds,
+  } as unknown as ProfitOrder;
 }
 
 describe('splitByShare', () => {
@@ -101,6 +109,36 @@ describe('buildProfitReport', () => {
         profitMyr: '5.67',
       },
     ]);
+  });
+
+  const refundsOf = (rows: ReturnType<typeof buildProfitReport>) =>
+    rows.map(({ destination, totals }) => `${destination} ${totals.BUYER_REFUND}`);
+
+  it('takes a website refund off the destination of the eSIM it names only', () => {
+    const items = [item('TH', '10.00', [{ id: 1, status: 'REFUNDED' }]), item('SG', '10.00', [{ id: 2 }])];
+    const entries = [entry('CHANNEL_INCOME', '20.00'), entry('BUYER_REFUND', '-10.00')];
+
+    const rows = buildProfitReport([order(items, entries, { refunds: [refund('10.00', 1)] })]);
+
+    expect(refundsOf(rows)).toEqual(['SG 0.00', 'TH -10.00']);
+  });
+
+  it('splits each website refund across the eSIMs it names, by sale value', () => {
+    const items = [item('TH', '10.00', [{ id: 1 }, { id: 2 }]), item('SG', '20.00', [{ id: 3 }]), item('VN', '10.00', [{ id: 4 }])];
+    const entries = [entry('BUYER_REFUND', '-15.00'), entry('BUYER_REFUND', '-4.00')];
+
+    const rows = buildProfitReport([order(items, entries, { refunds: [refund('15.00', 1, 3), refund('4.00', 2)] })]);
+
+    expect(refundsOf(rows)).toEqual(['SG -10.00', 'TH -9.00', 'VN 0.00']);
+  });
+
+  it('splits a marketplace refund across the whole order, whatever it names', () => {
+    const items = [item('TH', '10.00', [{ id: 1, status: 'REFUNDED' }]), item('SG', '10.00', [{ id: 2 }])];
+    const entries = [entry('BUYER_REFUND', '-10.00')];
+
+    const rows = buildProfitReport([order(items, entries, { channel: 'LAZADA', refunds: [refund('10.00', 1)] })]);
+
+    expect(refundsOf(rows)).toEqual(['SG -5.00', 'TH -5.00']);
   });
 
   it('adds up USD entries already converted and rounded one by one', () => {

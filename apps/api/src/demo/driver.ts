@@ -220,7 +220,7 @@ export async function createDemo(app: INestApplication) {
         final: isFinal,
       })),
     );
-    for (const line of profit.infoLines) say(`Buyer got back MYR ${line.buyerRefundMyr} (${line.note}, not subtracted again)`);
+    for (const line of profit.infoLines) say(`Buyer got back MYR ${line.buyerRefundMyr}, not subtracted here: ${line.note}`);
     say(`Profit: MYR ${profit.profitMyr}${profit.isFinal ? ' (final)' : ' (not final yet)'}`);
     return profit;
   }

@@ -658,6 +658,35 @@ describe('GET /admin/orders/:id/profit', () => {
     expect(await profitOf(orderId)).toMatchObject({ profitMyr: '16.00', totals: { ESIM_COST: '-8.00' } });
   });
 
+  it('is not final on the website while an eSIM is still to be bought or has failed', async () => {
+    const { orderNo, orderId } = await placeOrder(2);
+    const unbought = await profitOf(orderId);
+    await drain();
+    const [first, second] = await esimsOf('WEBSITE', orderNo);
+    await providerWebhook(provider.orderCreatedWebhook(first!.providerPurchases[0]!.orderNo!));
+    const buying = await profitOf(orderId);
+    await providerWebhook(provider.orderCreatedWebhook(second!.providerPurchases[0]!.orderNo!, '5044'));
+    const failed = await profitOf(orderId);
+    await approvedRefund(orderNo, [second!.id]);
+
+    expect([unbought.isFinal, buying.isFinal, failed.isFinal]).toEqual([false, false, false]);
+    expect((await profitOf(orderId)).isFinal).toBe(true);
+  });
+
+  it('is final for a cancelled order that bought nothing, and points at no escrow', async () => {
+    const { externalOrderId, orderId } = await storedMarketplaceOrder('SHOPEE');
+    await drain();
+    const [esim] = await esimsOf('SHOPEE', externalOrderId);
+    await providerWebhook(provider.orderCreatedWebhook(esim!.providerPurchases[0]!.orderNo!, '5044'));
+    stubs.SHOPEE.setOrderState(externalOrderId, 'CANCELLED');
+    await app.get(MarketplaceOrders).sync('SHOPEE', externalOrderId);
+
+    const profit = await profitOf(orderId);
+
+    expect(profit).toMatchObject({ entries: [], profitMyr: '0.00', isFinal: true });
+    expect(profit.infoLines).toMatchObject([{ buyerRefundMyr: '15.00', note: 'No Shopee escrow for this order' }]);
+  });
+
   it('counts a refund netted in Shopee escrow once', async () => {
     const { externalOrderId, orderId } = await marketplaceOrder('SHOPEE', 2);
     const refund = await marketplaceReturn('SHOPEE', externalOrderId, 1, 'APPROVED');
