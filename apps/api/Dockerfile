@@ -8,10 +8,13 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/admin/package.json apps/admin/
 COPY apps/api/package.json apps/api/prisma.config.ts apps/api/
 COPY apps/api/prisma apps/api/prisma
-RUN pnpm install --frozen-lockfile --filter api
+# Built by its postinstall, so all of it comes first.
+COPY packages/contracts packages/contracts
+RUN pnpm install --frozen-lockfile --filter 'api...'
 
 COPY apps/api apps/api
-RUN pnpm --filter api build && pnpm install --frozen-lockfile --filter api --prod
+# The production install only drops dev dependencies: everything is built by then, and the build tools are gone.
+RUN pnpm --filter api build && pnpm install --frozen-lockfile --filter 'api...' --prod --ignore-scripts
 
 WORKDIR /repo/apps/api
 USER node

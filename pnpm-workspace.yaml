@@ -1,8 +1,11 @@
 packages:
   - apps/*
+  - packages/*
 
 allowBuilds:
   '@prisma/engines': true
   prisma: true
   # Optional native speed-up for BullMQ's msgpack; the pure-JS fallback is fine here.
   msgpackr-extract: false
+  # Next's image optimiser; the admin serves no images.
+  sharp: false

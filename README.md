@@ -19,7 +19,8 @@ Domain language: [CONTEXT.md](CONTEXT.md). Decisions and their alternatives: [do
 | Path | What |
 | --- | --- |
 | `apps/api` | NestJS 12 API: Prisma 7 (pg adapter) on Postgres, BullMQ on Redis, zod-validated config |
-| `apps/admin` | Placeholder for the Next.js back-office (later slice) |
+| `apps/admin` | Next.js back-office over the API's admin routes ([ADR 0018](docs/adr/0018-admin-app.md)) |
+| `packages/contracts` | zod request schemas the API and the admin share |
 | `docker-compose.yml` | Postgres (`esim` and `esim_test` databases) and Redis; the API under the `full` profile |
 
 ## 1. Framework, database and libraries
@@ -286,11 +287,11 @@ pnpm db:seed
 pnpm dev
 ```
 
-- `pnpm install` also generates the Prisma client.
+- `pnpm install` also generates the Prisma client and builds the shared schemas.
 - `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`.
 - `pnpm db:migrate` applies the migrations in `apps/api/prisma/migrations`.
 - `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL`, saves each channel's [listings](#3-listing-grouping) and queues the Shopee and Lazada ones to [publish](#publishing-and-price-pushes) once the app runs. Re-running it changes nothing.
-- `pnpm dev` serves `http://localhost:3000`; `GET /health` checks Postgres and Redis.
+- `pnpm dev` runs the API on `http://localhost:3000` (`GET /health` checks Postgres and Redis) and the [admin](#admin-app) on `http://127.0.0.1:3001`. The admin may show "Could not load this page" for the few seconds the API takes to start.
 
 To run the API in Docker too (it applies migrations on start):
 
@@ -309,12 +310,27 @@ Then seed with `docker compose exec api node dist/seed.js`.
 | `DATABASE_URL`, `REDIS_URL`, `PORT` | Where the app's data and queues are, and the port it serves |
 | `TEST_DATABASE_URL`, `TEST_REDIS_URL` | For tests only. The database is wiped, so its name must end in `_test` |
 | `ADMIN_API_KEY` | Sent as `x-admin-api-key` on admin routes; at least 32 characters |
+| `API_URL` | Where the admin app reaches the API; `http://127.0.0.1:3000` if unset |
 | `PROVIDER_MODE` | `stub` (in-memory, as shipped) or `http` |
 | `PROVIDER_BASE_URL`, `PROVIDER_ACCOUNT_ID`, `PROVIDER_SECRET` | The provider's API; placeholders |
 | `PROVIDER_WEBHOOK_SECRET` | Checks the provider's webhook signatures |
 | `CHANNEL_MODE` | `stub` (as shipped) or `http` |
 | `SHOPEE_PARTNER_ID`, `SHOPEE_PARTNER_KEY`, `SHOPEE_BASE_URL`, `SHOPEE_SHOP_ID`, `SHOPEE_PUSH_CALLBACK_URL` | Shopee app and shop; the last three are needed with `http` |
 | `LAZADA_APP_KEY`, `LAZADA_APP_SECRET`, `LAZADA_SELLER_ID` | Lazada app and seller; the last is needed with `http` |
+
+### Admin app
+
+A thin back-office on port 3001 over the API's admin routes. It holds no business logic and no database connection: pages are rendered on the server, and forms go through Server Actions, so the admin key never reaches the browser ([ADR 0018](docs/adr/0018-admin-app.md)).
+
+| Screen | What |
+| --- | --- |
+| Listings | Each channel's listings with tiers, variation count, price range and highest ÷ lowest; the current markup and FX rate, and a form to change them |
+| Prices (a listing) | Default and override price per variation, set or clear the override, push status |
+| Refunds | Approve or reject a website refund (the amount starts at the eSIMs' unit prices), then record each provider credit |
+| Orders | Filtered and paged; an order's eSIMs, their states and its profit entries |
+| Report | Profit by day × channel × destination, with the refund rate |
+
+There is **no login**: it listens on `127.0.0.1`, refuses other host names, and trusts whoever can reach it. It is not in Docker.
 
 ### Walk through the scenarios
 
@@ -341,7 +357,17 @@ pnpm test
 ```
 
 ```bash
-pnpm --filter api typecheck
+pnpm typecheck
+```
+
+The admin app has one Playwright smoke test: approve a refund, then record its provider credit. It builds everything, starts the API with stubs on the test database (which it wipes) and the admin, on ports 3100 and 3101. Install the browser once:
+
+```bash
+pnpm --filter admin exec playwright install chromium
+```
+
+```bash
+pnpm test:e2e
 ```
 
 Vitest runs two projects:
@@ -360,6 +386,8 @@ Vitest runs two projects:
 | Refunds: before activation, after use, partial, returns out of order, cancellations, provider credit | `test/refunds` |
 | Profit per order, settlement sync, FX rounding, the report's split, day boundary and refund rate | `test/profit`, `test/profit-report`, `src/profit` |
 | Provider client, signatures, Shopee and Lazada clients against a local HTTP server | `src/provider`, `src/channels` |
+| The admin's read routes | `test/admin-reads` |
+| Refund approval and provider credit through the admin UI | `apps/admin/e2e` |
 
 Not covered: no live provider or shop has been called, and `pnpm demo` is a walkthrough, not part of `pnpm test`.
 
@@ -392,9 +420,8 @@ Not covered: no live provider or shop has been called, and `pnpm demo` is a walk
 1. **Confirm against real systems:** the provider's array signature rule, Lazada's payload shapes and SellerSku rules (our codes contain `/`), and both settlement feeds ([ADR 0010](docs/adr/0010-channel-adapters.md)).
 2. **Real delivery** by email and Shopee chat or virtual goods, a redeliver action, and a sweeper for eSIMs whose job was lost.
 3. **Refunds:** call the provider's `order/terminate` for refunded eSIMs in use, and poll returns so a lost push is not a lost refund ([ADR 0015](docs/adr/0015-refunds.md)).
-4. **Security:** authentication and rate limits on the website routes, real admin users instead of one API key, marketplace tokens encrypted at rest.
-5. **Back-office UI** (`apps/admin`): listings, prices, refunds and profit.
-6. **Scale:** report totals in SQL or daily rollups, paging for the long admin lists, spreading settlement sync across jobs. These and smaller limits are marked `shortcut:` in the code.
+4. **Security:** a login for the admin app and real admin users instead of one API key, authentication and rate limits on the website routes, marketplace tokens encrypted at rest.
+5. **Scale:** report totals in SQL or daily rollups, paging for the long admin lists, spreading settlement sync across jobs. These and smaller limits are marked `shortcut:` in the code.
 
 ## How each flow works
 
