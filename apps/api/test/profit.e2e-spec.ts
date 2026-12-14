@@ -51,7 +51,7 @@ beforeAll(async () => {
   prisma = app.get(PrismaService);
   relay = app.get(OutboxRelay);
   sync = app.get(SettlementSync);
-  queues = [ORDERS_QUEUE, PURCHASES_QUEUE, DELIVERIES_QUEUE].map((name) => app.get<Queue>(getQueueToken(name)));
+  queues = [ORDERS_QUEUE, PURCHASES_QUEUE, DELIVERIES_QUEUE, SETTLEMENTS_QUEUE].map((name) => app.get<Queue>(getQueueToken(name)));
   adminKey = process.env.ADMIN_API_KEY!;
   // The tests relay and sync by hand, so nothing happens between two assertions.
   relay.onApplicationShutdown();
@@ -326,13 +326,38 @@ describe('eSIM cost', () => {
     const bought = await deliveredOrder(2);
     const neverBought = await placeOrder();
     await prisma.settlementEntry.deleteMany({ where: { kind: 'ESIM_COST' } });
-    const sql = readFileSync('prisma/migrations/20261214120100_backfill_esim_cost/migration.sql', 'utf8');
+    const sql = readFileSync('prisma/migrations/20261214130100_backfill_esim_cost/migration.sql', 'utf8');
 
     await prisma.$executeRawUnsafe(sql);
     await prisma.$executeRawUnsafe(sql);
 
     expect(await costsOf('WEBSITE', bought.orderNo)).toEqual(bought.ids.map(cost));
     expect(await costsOf('WEBSITE', neverBought.orderNo)).toEqual([]);
+  });
+
+  it('comes with a backfill of the income of paid orders stored before it was recorded, once', async () => {
+    const website = await placeOrder(2);
+    const shopee = await storedMarketplaceOrder('SHOPEE');
+    const cancelled = await storedMarketplaceOrder('LAZADA');
+    stubs.LAZADA.setOrderState(cancelled.externalOrderId, 'CANCELLED');
+    await app.get(MarketplaceOrders).sync('LAZADA', cancelled.externalOrderId);
+    const unpaid = stubs.SHOPEE.addOrder({ state: 'AWAITING_PAYMENT', lines: [{ sellerSku: 'P-1', quantity: 1, unitPriceMyr: '15.00' }] });
+    await app.get(MarketplaceOrders).sync('SHOPEE', unpaid.externalOrderId);
+    await prisma.settlementEntry.deleteMany({ where: { kind: 'CHANNEL_INCOME' } });
+    const sql = readFileSync('prisma/migrations/20261214130200_backfill_channel_income/migration.sql', 'utf8');
+
+    await prisma.$executeRawUnsafe(sql);
+    await prisma.$executeRawUnsafe(sql);
+
+    const income = { kind: 'CHANNEL_INCOME', currency: 'MYR', esimId: null };
+    expect(await entriesOf('WEBSITE', website.orderNo)).toEqual([
+      { ...income, label: 'Website payment', amount: '24.00', source: 'WEBSITE_PAYMENT', isFinal: true },
+    ]);
+    expect(await entriesOf('SHOPEE', shopee.externalOrderId)).toEqual([
+      { ...income, label: 'Order total (estimate)', amount: '15.00', source: 'SHOPEE_ESCROW', isFinal: false },
+    ]);
+    expect(await entriesOf('LAZADA', cancelled.externalOrderId)).toEqual([]);
+    expect(await entriesOf('SHOPEE', unpaid.externalOrderId)).toEqual([]);
   });
 });
 
@@ -488,6 +513,60 @@ describe('settlement sync', () => {
 
     expect(await slow).toBe('ALREADY_FINAL');
     expect((await channelEntries('LAZADA', externalOrderId)).every((entry) => entry.isFinal)).toBe(true);
+  });
+
+  it.each(MARKETPLACES)('fetches %s figures once more when a refund is approved, final or not', async (channel) => {
+    const { externalOrderId, orderId } = await marketplaceOrder(channel, 2);
+    await complete(channel, externalOrderId);
+    stubs[channel].setSettlement(externalOrderId, { isFinal: true });
+    await syncOrder(orderId).expect(200);
+    const netted = { kind: 'CHANNEL_INCOME' as const, amountMyr: '15.00', label: 'Net of the refund', isFinal: true };
+    stubs[channel].setSettlement(externalOrderId, { entries: [netted] });
+
+    const { externalRefundId } = await marketplaceReturn(channel, externalOrderId, 1, 'REQUESTED');
+    await drain();
+    expect(await channelEntries(channel, externalOrderId)).not.toMatchObject([{ label: netted.label }]);
+    stubs[channel].setReturnState(externalRefundId!, 'APPROVED');
+    await app.get(MarketplaceReturns).sync(channel, externalRefundId!);
+    await drain();
+
+    expect(await channelEntries(channel, externalOrderId)).toMatchObject([{ label: netted.label, amount: '15.00' }]);
+  });
+
+  it('does not refetch a Lazada order older than its transaction window after a refund', async () => {
+    const { externalOrderId, orderId } = await marketplaceOrder('LAZADA');
+    stubs.LAZADA.setSettlement(externalOrderId, { isFinal: true });
+    await syncOrder(orderId).expect(200);
+    await prisma.order.update({ where: { id: orderId }, data: { placedAt: new Date(Date.now() - 180 * DAY_MS) } });
+    // What is left inside the window: the reversal alone.
+    stubs.LAZADA.setSettlement(externalOrderId, { entries: [{ kind: 'BUYER_REFUND', amountMyr: '-15.00', label: 'Reversal', isFinal: true }] });
+
+    await marketplaceReturn('LAZADA', externalOrderId, 1, 'APPROVED');
+    await drain();
+
+    expect(await channelEntries('LAZADA', externalOrderId)).toHaveLength(3);
+  });
+
+  it('drops a slower answer once a post-refund sync has stored newer figures', async () => {
+    const { externalOrderId, orderId } = await storedMarketplaceOrder('LAZADA');
+    const paid = stubs.LAZADA.setSettlement(externalOrderId, { isFinal: true });
+    let answerSlowFetch!: () => void;
+    const slowFetch = new Promise<void>((resolve) => (answerSlowFetch = resolve));
+    const fetch = vi
+      .spyOn(stubs.LAZADA, 'fetchSettlement')
+      .mockImplementationOnce(async () => {
+        await slowFetch;
+        return paid;
+      })
+      .mockResolvedValueOnce([{ kind: 'CHANNEL_INCOME', amountMyr: '0.00', label: 'Reversed', isFinal: false }]);
+
+    const slow = sync.sync(orderId);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await sync.syncAfterRefund({ orderId });
+    answerSlowFetch();
+    await slow;
+
+    expect(await channelEntries('LAZADA', externalOrderId)).toMatchObject([{ label: 'Reversed' }]);
   });
 
   it('refuses a website order, an unknown order, a bad id and a missing key', async () => {

@@ -9,12 +9,14 @@ import {
 } from '../channels/channel-adapters.js';
 import type { Order, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SETTLEMENTS_QUEUE } from '../queue/outbox.js';
+import { SETTLEMENTS_QUEUE, type OutboxPayloads } from '../queue/outbox.js';
 import { lockOrder } from '../refunds/refund-records.js';
 
 export const SYNC_JOB = 'sync-settlements';
 /** Lazada's finance API looks back less than 180 days. */
 const SYNC_WINDOW_MS = 90 * 24 * 60 * 60 * 1_000;
+/** The Lazada adapter reads 179 days of transactions, so an older order's figures would come back cut short. */
+const LAZADA_LOOKBACK_MS = 179 * 24 * 60 * 60 * 1_000;
 
 export type SyncResult = 'UPDATED' | 'NOTHING_YET' | 'ALREADY_FINAL' | 'NOT_COMPLETED';
 
@@ -34,6 +36,16 @@ export class SettlementSync {
     if (!order) throw new NotFoundException(`No order ${orderId}`);
     if (order.channel === 'WEBSITE') throw new ConflictException('A website order has no channel settlement to fetch');
     return this.syncOrder(order);
+  }
+
+  /** Once more after a marketplace refund, which may change figures that were already final. */
+  async syncAfterRefund({ orderId }: OutboxPayloads['resync-settlement']): Promise<void> {
+    const order = await this.prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    if (order.channel === 'LAZADA' && order.placedAt.getTime() < Date.now() - LAZADA_LOOKBACK_MS) {
+      this.logger.warn(`Lazada order ${order.externalOrderId} is too old to refetch after its refund; its figures are unchanged`);
+      return;
+    }
+    await this.syncOrder(order, { isAfterRefund: true });
   }
 
   /** The repeating job: recent marketplace orders that still have an estimate. */
@@ -56,13 +68,19 @@ export class SettlementSync {
     }
   }
 
-  private async syncOrder({ id, channel, externalOrderId, channelStatus }: Order): Promise<SyncResult> {
+  private async syncOrder(
+    { id, channel, externalOrderId, channelStatus }: Order,
+    { isAfterRefund = false } = {},
+  ): Promise<SyncResult> {
     const marketplace = channel as MarketplaceChannel;
-    // Shopee has no escrow before an order completes.
-    if (marketplace === 'SHOPEE' && channelStatus !== 'COMPLETED') return 'NOT_COMPLETED';
     const where = { orderId: id, source: SETTLEMENT_SOURCE[marketplace] };
-    if (await isSettled(this.prisma, where)) return 'ALREADY_FINAL';
+    const wasSettled = await isSettled(this.prisma, where);
+    // Only a refund reopens final figures.
+    if (wasSettled && !isAfterRefund) return 'ALREADY_FINAL';
+    // Shopee has no escrow before an order completes; one with final figures did.
+    if (!wasSettled && marketplace === 'SHOPEE' && channelStatus !== 'COMPLETED') return 'NOT_COMPLETED';
 
+    const fetchStartedAt = new Date();
     const entries = await this.registry[marketplace]!.settlements.fetchSettlement(externalOrderId).catch((error: unknown) => {
       throw new BadGatewayException(`Could not fetch the ${channel} settlement: ${messageOf(error)}`);
     });
@@ -70,8 +88,12 @@ export class SettlementSync {
     return this.prisma.$transaction(async (tx) => {
       // Two syncs at once would otherwise both insert, and count the money twice.
       await lockOrder(tx, id);
-      // Again under the lock: a slower sync must not put estimates back over final figures.
-      if (await isSettled(tx, where)) return 'ALREADY_FINAL';
+      // Again under the lock: a slower sync must not put estimates back over final figures,
+      // or undo what was stored while it was fetching, such as a post-refund sync.
+      if (!isAfterRefund) {
+        if (await isSettled(tx, where)) return 'ALREADY_FINAL';
+        if ((await tx.settlementEntry.count({ where: { ...where, createdAt: { gt: fetchStartedAt } } })) > 0) return 'UPDATED';
+      }
       await tx.settlementEntry.deleteMany({ where });
       await tx.settlementEntry.createMany({
         data: entries.map(({ amountMyr, ...entry }) => ({ ...entry, ...where, amount: amountMyr, currency: 'MYR' as const })),
@@ -95,8 +117,9 @@ export class SettlementsProcessor extends WorkerHost {
     super();
   }
 
-  async process(): Promise<void> {
-    await this.settlements.syncDue();
+  async process(job: Job): Promise<void> {
+    if (job.name === SYNC_JOB) await this.settlements.syncDue();
+    else await this.settlements.syncAfterRefund(job.data as OutboxPayloads['resync-settlement']);
   }
 
   @OnWorkerEvent('failed')

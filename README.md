@@ -298,7 +298,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 
 **Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed, so only costs, credits and final figures are left.
 
-**Settlement sync.** A job every 6 hours fetches marketplace orders placed in the last 90 days that still have a figure that isn't final (Shopee only once `COMPLETED`) and replaces that channel's entries with what it returns. An empty answer keeps what is there. Once all are final, the order is not fetched again.
+**Settlement sync.** A job every 6 hours fetches marketplace orders placed in the last 90 days that still have a figure that isn't final (Shopee only once `COMPLETED`) and replaces that channel's entries with what it returns. An empty answer keeps what is there. Once all are final, the order is not fetched again, except once when a marketplace refund is approved, so a refund that arrives late is still netted.
 
 | Admin route | What it does |
 |---|---|
@@ -313,12 +313,12 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 **Accepted gaps.**
 
 - A marketplace figure is an estimate until the platform settles, which can take days or weeks.
-- A refund that reaches the platform after an order's figures are final is listed in `infoLines` but not in the entries.
+- The extra fetch after a refund runs at approval, retried for about an hour. A platform that books the refund later is listed in `infoLines` but, once figures are final, not in the entries. So is a refund on a Lazada order over 179 days old, which is not refetched because the adapter would get only part of its transactions.
 - A unit that failed and was neither retried nor refunded keeps its income with no cost.
 - `isFinal` can be true while eSIMs are still being bought: their cost is not an entry until they are issued.
 - A double purchase counts one cost only; the eSIM is flagged for the provider.
-- The backfill adds costs for eSIMs issued before this existed, not income for orders stored before it, which therefore read as losses.
-- Orders over 90 days old stop syncing; use the admin sync. So does anything the platform books on a cancelled order after its estimate is removed.
+- The backfills give orders from before this feature their eSIM costs and an order-total income. A marketplace one stays an estimate if it is over 90 days old, until an admin syncs it.
+- Orders over 90 days old stop syncing; use the admin sync. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
 
 ## Schema
 
