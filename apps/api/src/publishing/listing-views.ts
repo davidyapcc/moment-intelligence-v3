@@ -4,7 +4,10 @@ import type { Channel } from '../generated/prisma/enums.js';
 import { loadRates, WITH_PRICE_INPUTS } from '../pricing/price-changes.js';
 import { defaultPriceMyr, priceOf } from '../pricing/price.js';
 
-/** What the admin app shows of listings and their prices (ADR 0018): stored data, priced as the channels see it. */
+/** Listings and their prices as the admin app (ADR 0018) and the website's shop page show them: stored data, priced as the channels see it. */
+
+const tiersOf = (tierNames: string[], variations: { tierValues: string[] }[]) =>
+  tierNames.map((name, tier) => ({ name, values: [...new Set(variations.map((v) => v.tierValues[tier]!))] }));
 
 export async function listingSummaries(db: PrismaClient, channel?: Channel) {
   const [listings, rates] = await Promise.all([
@@ -18,7 +21,7 @@ export async function listingSummaries(db: PrismaClient, channel?: Channel) {
       id,
       channel: listingChannel,
       title,
-      tiers: tierNames.map((name, tier) => ({ name, values: [...new Set(variations.map((v) => v.tierValues[tier]!))] })),
+      tiers: tiersOf(tierNames, variations),
       variationCount: variations.length,
       minPriceMyr: min?.toFixed(2) ?? null,
       maxPriceMyr: max?.toFixed(2) ?? null,
@@ -28,6 +31,29 @@ export async function listingSummaries(db: PrismaClient, channel?: Channel) {
       flaggedReason,
     };
   });
+}
+
+/** Public, so only what a buyer may see: no costs, overrides, flags or publish state. */
+export async function websiteListings(db: PrismaClient) {
+  const onSale = { providerProduct: { status: 'ACTIVE' } } satisfies Prisma.VariationWhereInput;
+  const [listings, rates] = await Promise.all([
+    db.listing.findMany({
+      where: { channel: 'WEBSITE', variations: { some: onSale } },
+      orderBy: { id: 'asc' },
+      include: { variations: { ...WITH_PRICE_INPUTS.variations, where: onSale } },
+    }),
+    loadRates(db),
+  ]);
+  return listings.map(({ id, title, tierNames, variations }) => ({
+    id,
+    title,
+    tiers: tiersOf(tierNames, variations),
+    variations: variations.map((variation) => ({
+      id: variation.id,
+      tierValues: variation.tierValues,
+      priceMyr: priceOf(variation, rates).priceMyr,
+    })),
+  }));
 }
 
 export async function listingVariations(db: PrismaClient, listingId: number) {
