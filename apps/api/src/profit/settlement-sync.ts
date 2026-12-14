@@ -18,7 +18,7 @@ const SYNC_WINDOW_MS = 90 * 24 * 60 * 60 * 1_000;
 /** The Lazada adapter reads 179 days of transactions, so an older order's figures would come back cut short. */
 const LAZADA_LOOKBACK_MS = 179 * 24 * 60 * 60 * 1_000;
 
-export type SyncResult = 'UPDATED' | 'NOTHING_YET' | 'ALREADY_FINAL' | 'NOT_COMPLETED';
+export type SyncResult = 'UPDATED' | 'NOTHING_YET' | 'ALREADY_FINAL' | 'NOT_COMPLETED' | 'TOO_OLD';
 
 /** Replaces a marketplace order's estimated income with the channel's own figures (ADR 0016). */
 @Injectable()
@@ -41,11 +41,9 @@ export class SettlementSync {
   /** Once more after a marketplace refund, which may change figures that were already final. */
   async syncAfterRefund({ orderId }: OutboxPayloads['resync-settlement']): Promise<void> {
     const order = await this.prisma.order.findUniqueOrThrow({ where: { id: orderId } });
-    if (order.channel === 'LAZADA' && order.placedAt.getTime() < Date.now() - LAZADA_LOOKBACK_MS) {
+    if ((await this.syncOrder(order, { isAfterRefund: true })) === 'TOO_OLD') {
       this.logger.warn(`Lazada order ${order.externalOrderId} is too old to refetch after its refund; its figures are unchanged`);
-      return;
     }
-    await this.syncOrder(order, { isAfterRefund: true });
   }
 
   /** The repeating job: recent marketplace orders that still have an estimate. */
@@ -69,7 +67,7 @@ export class SettlementSync {
   }
 
   private async syncOrder(
-    { id, channel, externalOrderId, channelStatus }: Order,
+    { id, channel, externalOrderId, channelStatus, placedAt }: Order,
     { isAfterRefund = false } = {},
   ): Promise<SyncResult> {
     const marketplace = channel as MarketplaceChannel;
@@ -79,6 +77,8 @@ export class SettlementSync {
     if (wasSettled && !isAfterRefund) return 'ALREADY_FINAL';
     // Shopee has no escrow before an order completes; one with final figures did.
     if (!wasSettled && marketplace === 'SHOPEE' && channelStatus !== 'COMPLETED') return 'NOT_COMPLETED';
+    // Part of the transactions would replace the whole.
+    if (marketplace === 'LAZADA' && placedAt.getTime() < Date.now() - LAZADA_LOOKBACK_MS) return 'TOO_OLD';
 
     const fetchStartedAt = new Date();
     const entries = await this.registry[marketplace]!.settlements.fetchSettlement(externalOrderId).catch((error: unknown) => {
@@ -90,6 +90,7 @@ export class SettlementSync {
       await lockOrder(tx, id);
       // Again under the lock: a slower sync must not put estimates back over final figures,
       // or undo what was stored while it was fetching, such as a post-refund sync.
+      // shortcut: compares this instance's clock with another's createdAt; use one clock if instances drift apart.
       if (!isAfterRefund) {
         if (await isSettled(tx, where)) return 'ALREADY_FINAL';
         if ((await tx.settlementEntry.count({ where: { ...where, createdAt: { gt: fetchStartedAt } } })) > 0) return 'UPDATED';

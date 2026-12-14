@@ -54,16 +54,17 @@ export class OrderIntake {
         skipDuplicates: true,
       });
       // Holds the row until commit, so two sightings at once cannot both create its eSIMs.
-      const [{ id }] = await tx.$queryRaw<[{ id: number }]>`
-        SELECT id FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR NO KEY UPDATE`;
+      const [{ id, previousStatus }] = await tx.$queryRaw<[{ id: number; previousStatus: string | null }]>`
+        SELECT id, "channelStatus" AS "previousStatus" FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR NO KEY UPDATE`;
       if (count === 0) await tx.order.update({ where: { id }, data: { channelStatus } });
 
       const hasEsims = (await tx.esim.count({ where: { orderItem: { orderId: id } } })) > 0;
-      // The money will not come, so figures that are not final go. A later sync records what the platform still reports.
-      if (hasEsims && order.isCancelled && channel !== 'WEBSITE') {
+      // The money will not come, so figures that are not final go, once: on the sighting that first says cancelled,
+      // so what a later sync records stays.
+      if (hasEsims && order.isCancelled && channelStatus !== previousStatus && channel !== 'WEBSITE') {
         await tx.settlementEntry.deleteMany({ where: { orderId: id, source: SETTLEMENT_SOURCE[channel], isFinal: false } });
       }
-      // Shopee only:Lazada's cancellations also arrive as returns, and would be refunded twice.
+      // Shopee only: Lazada's cancellations also arrive as returns, and would be refunded twice.
       if (hasEsims && order.isCancelled && channel === 'SHOPEE') {
         const refunded = await recordCancellation(tx, id, externalOrderId);
         if (refunded > 0) this.logger.warn(`Shopee order ${externalOrderId} was cancelled: refunded its ${refunded} eSIMs`);

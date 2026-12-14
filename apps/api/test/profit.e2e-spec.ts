@@ -423,6 +423,12 @@ describe('settlement sync', () => {
 
     expect(await channelEntries('LAZADA', unsettled.externalOrderId)).toEqual([]);
     expect(await channelEntries('LAZADA', settled.externalOrderId)).toHaveLength(3);
+
+    // What the platform reports after the cancellation outlives the next sighting of it.
+    await syncOrder(unsettled.orderId).expect(200);
+    await app.get(MarketplaceOrders).sync('LAZADA', unsettled.externalOrderId);
+
+    expect(await channelEntries('LAZADA', unsettled.externalOrderId)).toHaveLength(3);
   });
 
   it('asks Shopee only about completed orders, and Lazada about any', async () => {
@@ -531,6 +537,18 @@ describe('settlement sync', () => {
     await drain();
 
     expect(await channelEntries(channel, externalOrderId)).toMatchObject([{ label: netted.label, amount: '15.00' }]);
+  });
+
+  it('keeps the estimate of a Lazada order too old for the adapter to read in full', async () => {
+    const { externalOrderId, orderId } = await storedMarketplaceOrder('LAZADA');
+    await prisma.order.update({ where: { id: orderId }, data: { placedAt: new Date(Date.now() - 180 * DAY_MS) } });
+    // What is left inside the window: a late fee alone.
+    stubs.LAZADA.setSettlement(externalOrderId, { entries: [{ kind: 'FEE', amountMyr: '-0.30', label: 'Late fee', isFinal: true }] });
+
+    const response = await syncOrder(orderId).expect(200);
+
+    expect(response.body).toMatchObject({ result: 'TOO_OLD' });
+    expect(await channelEntries('LAZADA', externalOrderId)).toMatchObject([{ label: 'Order total (estimate)', amount: '15.00' }]);
   });
 
   it('does not refetch a Lazada order older than its transaction window after a refund', async () => {

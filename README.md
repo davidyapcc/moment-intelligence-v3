@@ -296,7 +296,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 
 **Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount.
 
-**Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed, so only costs, credits and final figures are left.
+**Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed once, leaving costs, credits and final figures; what a later sync records stays.
 
 **Settlement sync.** A job every 6 hours fetches marketplace orders placed in the last 90 days that still have a figure that isn't final (Shopee only once `COMPLETED`) and replaces that channel's entries with what it returns. An empty answer keeps what is there. Once all are final, the order is not fetched again, except once when a marketplace refund is approved, so a refund that arrives late is still netted.
 
@@ -304,7 +304,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 |---|---|
 | `GET /admin/orders/:id/profit` | Every entry, the refund information lines, totals per kind, `profitMyr` and `isFinal`. |
 | `GET /admin/orders/profit?from&to&channel&page&limit` | The same per order, newest first. `from` and `to` are days in Malaysia, both included; 50 a page, 100 at most. |
-| `POST /admin/orders/:id/settlement/sync` | Fetches one order now and returns its profit, with `result`: `UPDATED`, `NOTHING_YET`, `ALREADY_FINAL` or `NOT_COMPLETED`. 409 for a website order, 502 if the platform fails. |
+| `POST /admin/orders/:id/settlement/sync` | Fetches one order now and returns its profit, with `result`: `UPDATED`, `NOTHING_YET`, `ALREADY_FINAL`, `NOT_COMPLETED` or `TOO_OLD` (a Lazada order over 179 days old). 409 for a website order, 502 if the platform fails. |
 
 `isFinal` is true when the order has entries, all of them final, and no refunded eSIM that was bought still waits for its credit. An eSIM never bought costs nothing and awaits none.
 
@@ -313,12 +313,12 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 **Accepted gaps.**
 
 - A marketplace figure is an estimate until the platform settles, which can take days or weeks.
-- The extra fetch after a refund runs at approval, retried for about an hour. A platform that books the refund later is listed in `infoLines` but, once figures are final, not in the entries. So is a refund on a Lazada order over 179 days old, which is not refetched because the adapter would get only part of its transactions.
+- The extra fetch after a refund runs at approval, retried for about an hour. A platform that books the refund later is listed in `infoLines` but, once figures are final, not in the entries. So is a refund on a Lazada order over 179 days old.
 - A unit that failed and was neither retried nor refunded keeps its income with no cost.
 - `isFinal` can be true while eSIMs are still being bought: their cost is not an entry until they are issued.
 - A double purchase counts one cost only; the eSIM is flagged for the provider.
 - The backfills give orders from before this feature their eSIM costs and an order-total income. A marketplace one stays an estimate if it is over 90 days old, until an admin syncs it.
-- Orders over 90 days old stop syncing; use the admin sync. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
+- Orders over 90 days old stop syncing; use the admin sync. A Lazada order over 179 days old cannot be fetched at all, as the adapter would get only part of its transactions, so it keeps what it has. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
 
 ## Schema
 
