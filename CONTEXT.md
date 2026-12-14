@@ -26,6 +26,10 @@ _Avoid_: Unlimited (for Hong Kong & Macau, whose top tier is capped), premium pa
 A provider product with one data allowance for its whole period (`DATA_PACK`).
 _Avoid_: Data pack, standard plan
 
+**Destination**:
+The country group a provider product covers, such as `TH` or `HK|MO`; a regional plan is one destination.
+_Avoid_: Country (a group can hold several), region
+
 **Channel**:
 A place we sell on: the website, Shopee or Lazada.
 _Avoid_: Platform, marketplace (when the website is included), store

@@ -12,6 +12,8 @@
     "listings:print": "pnpm build && pnpm --filter api listings:print",
     "listings:generate": "pnpm build && pnpm --filter api listings:generate",
     "listings:publish": "pnpm build && pnpm --filter api listings:publish",
+    "report:profit": "pnpm build && pnpm --filter api report:profit",
+    "demo": "pnpm build && pnpm --filter api demo",
     "dev": "pnpm --filter api start:dev",
     "build": "pnpm --filter api build",
     "test": "pnpm --filter api test"

@@ -16,7 +16,12 @@ export function isAwaitingCredit(item: {
   esim: { iccid: string | null; providerPurchases: unknown[] };
 }): boolean {
   const { status, providerCreditUsd, esim } = item;
-  return status === 'APPROVED' && providerCreditUsd === null && (esim.iccid !== null || esim.providerPurchases.length > 0);
+  return status === 'APPROVED' && providerCreditUsd === null && wasBought(esim);
+}
+
+/** Actually bought from the provider. `providerPurchases`: those with an ICCID. */
+export function wasBought(esim: { iccid: string | null; providerPurchases: unknown[] }): boolean {
+  return esim.iccid !== null || esim.providerPurchases.length > 0;
 }
 
 /** Actually bought: only such an eSIM has a cost the provider can credit (ADR 0015). */

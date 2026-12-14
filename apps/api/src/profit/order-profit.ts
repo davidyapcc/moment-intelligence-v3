@@ -1,8 +1,9 @@
+import { CANCELLED_STATUS, SETTLEMENT_SOURCE } from '../channels/channel-adapters.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { SettlementKind, type Channel } from '../generated/prisma/enums.js';
 import { isAwaitingCredit } from '../refunds/refunds.js';
 
-/** What an order must be loaded with to work out its profit. */
+/** What an order must be loaded with to work out its profit, and to split it by destination. */
 export const PROFIT_INCLUDE = {
   settlementEntries: { orderBy: { id: 'asc' } },
   refunds: {
@@ -12,12 +13,49 @@ export const PROFIT_INCLUDE = {
       items: { include: { esim: { select: { iccid: true, providerPurchases: { where: { iccid: { not: null } }, select: { id: true } } } } } },
     },
   },
+  items: {
+    orderBy: { id: 'asc' },
+    include: {
+      variation: { select: { providerProduct: { select: { countryGroup: true } } } },
+      esims: { select: { id: true, status: true, iccid: true, providerPurchases: { select: { status: true, iccid: true } } } },
+    },
+  },
 } satisfies Prisma.OrderInclude;
 
 export type ProfitOrder = Prisma.OrderGetPayload<{ include: typeof PROFIT_INCLUDE }>;
 
 // A marketplace's own figures already net its refunds, so they are shown and not subtracted (ADR 0016).
-const REFUND_NOTES: Partial<Record<Channel, string>> = { SHOPEE: 'Included in Shopee escrow', LAZADA: 'In Lazada finance' };
+// `none` is for an order with no such entry at all, not even the estimate, as after a cancellation.
+const REFUND_NOTES = {
+  SHOPEE: { included: 'Included in Shopee escrow', none: 'No Shopee escrow for this order' },
+  LAZADA: { included: 'In Lazada finance', none: 'No Lazada finance figures for this order' },
+} as const;
+
+type Esim = ProfitOrder['items'][number]['esims'][number];
+
+/**
+ * The provider may still charge for it: not bought yet, or refunded with a purchase it accepted and has not reported on.
+ * shortcut: a refunded eSIM whose create call got no answer (still CREATED) is not counted, as it cannot be told
+ * from one never sent; ask the provider for the order (order/create is idempotent) if that window starts to matter.
+ */
+function isBeingBought({ status, providerPurchases }: Esim): boolean {
+  return status === 'PENDING' || status === 'PURCHASING' || providerPurchases.some((purchase) => purchase.status === 'ACCEPTED');
+}
+
+function isCancelled(channel: Channel, channelStatus: string | null): boolean {
+  return channel !== 'WEBSITE' && channelStatus === CANCELLED_STATUS[channel];
+}
+
+/**
+ * Money still to move that no entry shows yet. A website order waits for every eSIM to be bought or
+ * given up (a failed one awaits a retry or a refund), a cancelled order for purchases still running.
+ * Other marketplace orders are estimates until the platform settles (ADR 0016).
+ */
+function isStillBuying({ channel, channelStatus, items }: ProfitOrder): boolean {
+  const esims = items.flatMap((item) => item.esims);
+  if (channel === 'WEBSITE') return esims.some((esim) => isBeingBought(esim) || esim.status === 'FAILED');
+  return isCancelled(channel, channelStatus) && esims.some(isBeingBought);
+}
 
 /**
  * An order's profit in MYR: the sum of its settlement entries, each USD one converted at the order's
@@ -31,7 +69,10 @@ export function toOrderProfit(order: ProfitOrder) {
       entry.currency === 'USD' ? entry.amount.times(fxRateUsdMyr).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : entry.amount,
   }));
   const sum = (list: typeof entries) => list.reduce((total, entry) => total.plus(entry.amountMyr), new Prisma.Decimal(0)).toFixed(2);
-  const note = REFUND_NOTES[channel];
+  const note =
+    channel === 'WEBSITE'
+      ? null
+      : REFUND_NOTES[channel][settlementEntries.some((entry) => entry.source === SETTLEMENT_SOURCE[channel]) ? 'included' : 'none'];
   return {
     orderId: id,
     channel,
@@ -55,8 +96,11 @@ export function toOrderProfit(order: ProfitOrder) {
       Object.values(SettlementKind).map((kind) => [kind, sum(entries.filter((entry) => entry.kind === kind))]),
     ) as Record<SettlementKind, string>,
     profitMyr: sum(entries),
-    // No entries means not paid yet, which is not a final figure.
+    // No entries means not paid yet, which is not a final figure, unless the order was cancelled.
     isFinal:
-      entries.length > 0 && entries.every((entry) => entry.isFinal) && !refunds.some((refund) => refund.items.some(isAwaitingCredit)),
+      (entries.length > 0 || isCancelled(channel, order.channelStatus)) &&
+      entries.every((entry) => entry.isFinal) &&
+      !refunds.some((refund) => refund.items.some(isAwaitingCredit)) &&
+      !isStillBuying(order),
   };
 }

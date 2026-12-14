@@ -2,26 +2,20 @@ import { Controller, Get, HttpCode, NotFoundException, Param, Post, Query, UseGu
 import { z } from 'zod';
 import { AdminApiKeyGuard } from '../auth/admin-api-key.guard.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { Channel } from '../generated/prisma/enums.js';
 import { parseRequest } from '../http/parse-request.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { placedBetween } from './malaysian-day.js';
 import { PROFIT_INCLUDE, toOrderProfit } from './order-profit.js';
+import { reportQuerySchema } from './profit-report.js';
 import { SettlementSync } from './settlement-sync.js';
 
-const DAY_MS = 24 * 60 * 60 * 1_000;
 const MAX_PAGE_SIZE = 100;
 
 const idSchema = z.coerce.number().pipe(z.int32().positive());
-const listSchema = z.object({
-  from: z.iso.date().optional(),
-  to: z.iso.date().optional(),
-  channel: z.enum(Channel).optional(),
+const listSchema = reportQuerySchema.extend({
   page: idSchema.default(1),
   limit: z.coerce.number().pipe(z.int().min(1).max(MAX_PAGE_SIZE)).default(50),
 });
-
-/** A day starts at midnight in Malaysia, as in the report (ADR 0017). */
-const startOfDay = (day: string) => new Date(`${day}T00:00:00+08:00`);
 
 @Controller('admin/orders')
 @UseGuards(AdminApiKeyGuard)
@@ -35,10 +29,7 @@ export class AdminProfitController {
   @Get('profit')
   async list(@Query() query: unknown) {
     const { from, to, channel, page, limit } = parseRequest(listSchema, query);
-    const where: Prisma.OrderWhereInput = {
-      channel,
-      placedAt: { gte: from && startOfDay(from), lt: to && new Date(startOfDay(to).getTime() + DAY_MS) },
-    };
+    const where: Prisma.OrderWhereInput = { channel, placedAt: placedBetween(from, to) };
     const [orders, total] = await Promise.all([
       this.prisma.order.findMany({
         where,
