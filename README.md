@@ -33,6 +33,7 @@ TypeScript on the team's own kind of stack, each piece picked for what this doma
 | **Postgres 17** | Real `Decimal` and enums, partial unique indexes (at most one live provider purchase per eSIM, one cost per eSIM) and `FOR UPDATE SKIP LOCKED`. Idempotency rests on these constraints, not on checks in code. |
 | **Prisma 7** | Required by the brief; the current major version, with the `pg` driver adapter. CHECK constraints it cannot express are written into the migrations. |
 | **BullMQ on Redis**, behind an outbox | Retries, backoff and concurrency for buying, delivering, publishing and syncing. Work is written to an outbox table in the same transaction as its cause, so a crash cannot lose it ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). |
+| **Next.js** (admin) | The usual NestJS back-office pairing; server components and Server Actions keep the admin key out of the browser ([ADR 0018](docs/adr/0018-admin-app.md)). |
 | **zod 4** | One way to validate everything untrusted: request bodies, environment, catalogue, provider webhooks and marketplace payloads. |
 | **Vitest + supertest** | Tests run against a real Postgres and Redis: a mocked database would prove nothing about idempotency or refunds. |
 | **pnpm workspace, Docker Compose** | One command for the databases; the API has its own Dockerfile. |
@@ -157,7 +158,7 @@ pnpm listings:print      # the tables below, from the active products in DATABAS
 pnpm listings:generate   # saves listings and variations for each channel that has none (pnpm db:seed runs it too)
 ```
 
-Listings are set up once and never regrouped ([ADR 0006](docs/adr/0006-schema-shape.md)): a product the provider adds later is an unlisted product (`findUnlistedProducts`) for an admin to place. `checkListing(listing, prices, limits)` returns every limit a listing breaks; pricing uses it to reject a Shopee override price past 7×. Platform ids stay empty until the listing is [published](#publishing-and-price-pushes).
+Listings are set up once and never regrouped ([ADR 0006](docs/adr/0006-schema-shape.md)): a product the provider adds later stays unlisted; `findUnlistedProducts` finds it, but no admin route or screen places it yet. `checkListing(listing, prices, limits)` returns every limit a listing breaks; pricing uses it to reject a Shopee override price past 7×. Platform ids stay empty until the listing is [published](#publishing-and-price-pushes).
 
 570 active provider products. Prices are default prices: netPriceUsd × markup 1.5 × 4 MYR per USD, rounded to the cent.
 
@@ -261,7 +262,14 @@ Limits: no values per tier limit, no variations limit, no price-ratio limit.
 
 ## 4. Start from a clean machine
 
-Needs Node 22.9+, pnpm 12 and Docker.
+Needs:
+
+- Node 22.12 or newer (`.nvmrc` selects 22; Prisma will not install on an older 22). On 26 the install works but Prisma prints a version warning.
+- pnpm 12: `npm install -g pnpm@12.15.0`.
+- Docker with Compose, running.
+- Free ports 3000 (API), 3001 (admin), 5435 (Postgres) and 6380 (Redis).
+
+From the repository root:
 
 ```bash
 cp .env.example .env
@@ -291,15 +299,19 @@ pnpm dev
 - `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`.
 - `pnpm db:migrate` applies the migrations in `apps/api/prisma/migrations`.
 - `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL`, saves each channel's [listings](#3-listing-grouping) and queues the Shopee and Lazada ones to [publish](#publishing-and-price-pushes) once the app runs. Re-running it changes nothing.
-- `pnpm dev` runs the API on `http://localhost:3000` (`GET /health` checks Postgres and Redis) and the [admin](#admin-app) on `http://127.0.0.1:3001`. The admin may show "Could not load this page" for the few seconds the API takes to start.
+- `pnpm dev` runs the API on `http://localhost:3000` (`GET /health` checks Postgres and Redis) and the [admin](#admin-app) on `http://127.0.0.1:3001`. The admin may show "Could not load this page" for the few seconds the API takes to start. If 3001 is taken, both stop.
+- A fresh database has listings but no orders, so the admin's Orders, Refunds and Report screens are empty until you [run the scenarios](#walk-through-the-scenarios).
+- The API listens on all network interfaces (the admin and the databases only on `127.0.0.1`). On a network you do not trust, set your own `ADMIN_API_KEY`: the one in `.env.example` is public.
 
-To run the API in Docker too (it applies migrations on start):
+Stop the databases with `docker compose down`; add `-v` to delete their data too.
+
+To run the API in Docker instead of `pnpm dev` (both use port 3000, so stop `pnpm dev` first; it applies migrations on start, and starts Postgres and Redis):
 
 ```bash
 docker compose --profile full up -d --build
 ```
 
-Then seed with `docker compose exec api node dist/seed.js`.
+Then seed with `docker compose exec api node dist/seed.js`. The admin is not in Docker: after `pnpm install`, run it with `pnpm --filter admin dev`. Stop everything with `docker compose --profile full down`.
 
 ### Environment variables
 
@@ -307,7 +319,7 @@ Then seed with `docker compose exec api node dist/seed.js`.
 
 | Variable | What |
 | --- | --- |
-| `DATABASE_URL`, `REDIS_URL`, `PORT` | Where the app's data and queues are, and the port it serves |
+| `DATABASE_URL`, `REDIS_URL`, `PORT` | Where the app's data and queues are, and the port it serves. Change `API_URL` with `PORT`, and keep 3000 under Docker |
 | `TEST_DATABASE_URL`, `TEST_REDIS_URL` | For tests only. The database is wiped, so its name must end in `_test` |
 | `ADMIN_API_KEY` | Sent as `x-admin-api-key` on admin routes; at least 32 characters |
 | `API_URL` | Where the admin app reaches the API; `http://127.0.0.1:3000` if unset |
@@ -386,8 +398,9 @@ Vitest runs two projects:
 | Refunds: before activation, after use, partial, returns out of order, cancellations, provider credit | `test/refunds` |
 | Profit per order, settlement sync, FX rounding, the report's split, day boundary and refund rate | `test/profit`, `test/profit-report`, `src/profit` |
 | Provider client, signatures, Shopee and Lazada clients against a local HTTP server | `src/provider`, `src/channels` |
-| The admin's read routes | `test/admin-reads` |
+| The admin's read routes and API key guard, refunded eSIM usage | `test/admin-reads`, `src/auth`, `src/refunds` |
 | The website's public listing route | `test/website-listings` |
+| Environment validation (including `.env.example` as shipped), health check, marketplace token refresh | `src/config`, `test/health`, `test/shop-token` |
 | Refund approval and provider credit through the admin UI; the host name check | `apps/admin/e2e` |
 
 Not covered: no live provider or shop has been called, and `pnpm demo` is a walkthrough, not part of `pnpm test`.
@@ -396,14 +409,17 @@ Not covered: no live provider or shop has been called, and `pnpm demo` is a walk
 
 **Catalogue and listings**
 
+- **Catalogue source:** the provided file (`apps/api/prisma/seed/provider-products.json`); `products/list` is not polled. Replacing the file and re-running `pnpm db:seed` adds, updates and discontinues products. The website hides and refuses a discontinued one, but nothing removes it from Shopee or Lazada, where an order for it would still be taken and sent to the provider, which refuses products off sale (`4013`).
+- **Shop page:** there is no storefront UI. The website reads its listings from the public `GET /listings`, which returns the whole catalogue in one response, with no rate limit or cache.
 - **Unlimited detection:** a day pass is unlimited when it has no `highSpeed` cap and its `ruleDesc` starts with "Unlimited". A day pass with neither is rejected at import, not guessed. Hong Kong & Macau's 100GB/Day passes are capped, but are its top tier and listed apart like unlimited ones.
 - **Dropped products:** none. All 570 are listed on every channel; one that costs more than a longer plan is flagged for an admin ([ADR 0008](docs/adr/0008-listing-grouping.md)).
 - **Limits beyond the brief** come from the platforms' docs (20 Shopee values per tier; Lazada's tier limits). A third-party claim of a 7× rule on Lazada is not applied ([ADR 0008](docs/adr/0008-listing-grouping.md)).
 
 **Orders and the provider**
 
-- **Webhook signature arrays:** the spec does not say how arrays are flattened; we use index paths (`data.data.0.iccid`). If wrong, profile and order status events fail loudly, and the fix is one function ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
+- **Webhook signature arrays:** the spec does not say how arrays are flattened; we use index paths (`data.data.0.iccid`), so every element is signed, without depending on the provider's JSON formatting. If wrong, profile and order status events fail loudly, and the fix is one function ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
 - **Push and poll:** Shopee and Lazada pushes are the main path, a 10-minute poll the backstop for lost order pushes. Returns are push only, with an admin sync ([ADR 0012](docs/adr/0012-order-intake.md), [0015](docs/adr/0015-refunds.md)).
+- All 570 products activate on first use (`AUTO_ACTIVATE`), so no `startDate` is sent.
 - eSIMs are bought only once an order is paid. A provider failure is not retried automatically, since "no card" and "low balance" need a person ([ADR 0013](docs/adr/0013-provider-webhooks-and-delivery.md)).
 - **Delivery is a stub** (a log line per channel); only Lazada has a digital-goods call. Shopee has no virtual-goods API and may never release escrow without one ([ADR 0010](docs/adr/0010-channel-adapters.md)).
 - **Payment is out of scope:** a website order is paid on arrival, with no gateway fee.
@@ -419,10 +435,11 @@ Not covered: no live provider or shop has been called, and `pnpm demo` is a walk
 ## 7. Next steps
 
 1. **Confirm against real systems:** the provider's array signature rule, Lazada's payload shapes and SellerSku rules (our codes contain `/`), and both settlement feeds ([ADR 0010](docs/adr/0010-channel-adapters.md)).
-2. **Real delivery** by email and Shopee chat or virtual goods, a redeliver action, and a sweeper for eSIMs whose job was lost.
-3. **Refunds:** call the provider's `order/terminate` for refunded eSIMs in use, and poll returns so a lost push is not a lost refund ([ADR 0015](docs/adr/0015-refunds.md)).
-4. **Security:** a login for the admin app and real admin users instead of one API key, authentication and rate limits on the website routes, marketplace tokens encrypted at rest.
-5. **Scale:** report totals in SQL or daily rollups, paging for the long admin lists, spreading settlement sync across jobs. These and smaller limits are marked `shortcut:` in the code.
+2. **Catalogue:** paging or caching for `GET /listings`, a `products/list` sync, delisting discontinued products on the marketplaces, and an admin action to place new ones.
+3. **Real delivery** by email and Shopee chat or virtual goods, a redeliver action, and a sweeper for eSIMs whose job was lost.
+4. **Refunds:** call the provider's `order/terminate` for refunded eSIMs in use, and poll returns so a lost push is not a lost refund ([ADR 0015](docs/adr/0015-refunds.md)).
+5. **Security:** a login for the admin app and real admin users instead of one API key, authentication and rate limits on the website routes, marketplace tokens encrypted at rest.
+6. **Scale:** report totals in SQL or daily rollups, paging for the long admin lists, spreading settlement sync across jobs. These and smaller limits are marked `shortcut:` in the code.
 
 ## How each flow works
 
@@ -590,8 +607,10 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 ([ADR 0017](docs/adr/0017-profit-report.md)) **Profit by day × channel × destination, with refund rate.** Why this one: it is built from the settlement ledger, so it answers what the business earns after refunds and provider credit, which best-seller or refund-rate lists alone would not.
 
 ```bash
-pnpm report:profit --from 2026-01-01 --to 2026-01-31 --channel SHOPEE
+pnpm report:profit --channel SHOPEE
 ```
+
+`--from 2026-01-01 --to 2026-01-31` narrows it to those days.
 
 `GET /admin/reports/profit?from&to&channel` (admin key) returns the same rows; all three filters are optional, and `from` and `to` are Malaysian days, both included.
 
