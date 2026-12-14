@@ -523,7 +523,7 @@ Each entry says what it is (`label`), where it came from (`source`), its currenc
 
 **FX.** USD entries are converted at the USD→MYR rate configured when the order was placed (`Order.fxRateUsdMyr`, returned as `fxRateUsdMyr`), so later rate changes never rewrite an order. Each entry is rounded half-up to 2 decimals, then the entries are summed.
 
-**Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount. An order with no entry from the platform, not even the estimate, as after a cancellation, says so there instead.
+**Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount. Until the platform's figures arrive, the line says the refund is awaiting them and is not in the estimate, so profit reads high until the sync. An order with no entry from the platform, not even the estimate, as after a cancellation, says so there instead.
 
 **Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed once, leaving costs, credits and final figures; what a later sync records stays.
 

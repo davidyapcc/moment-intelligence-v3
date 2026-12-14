@@ -706,11 +706,12 @@ describe('GET /admin/orders/:id/profit', () => {
 
     // 15.00 - 1.20 - 16.00 cost + 8.00 credit; the 15.00 refund is shown, not subtracted again.
     expect(estimated).toMatchObject({ profitMyr: '22.00', isFinal: false });
+    expect(estimated.infoLines).toEqual([{ refundId: refund.id, buyerRefundMyr: '15.00', note: 'Awaiting Shopee escrow; not in the estimate' }]);
     expect(profit).toMatchObject({ profitMyr: '5.80', isFinal: true, totals: { BUYER_REFUND: '0.00' } });
     expect(profit.infoLines).toEqual([{ refundId: refund.id, buyerRefundMyr: '15.00', note: 'Included in Shopee escrow' }]);
   });
 
-  it('shows a Lazada refund as information, and nothing for one still undecided', async () => {
+  it('shows a Lazada refund awaiting finance figures as information, and nothing for one still undecided', async () => {
     const { externalOrderId, orderId } = await marketplaceOrder('LAZADA', 2);
     const approved = await marketplaceReturn('LAZADA', externalOrderId, 1, 'APPROVED');
     const undecided = await marketplaceOrder('LAZADA');
@@ -719,7 +720,8 @@ describe('GET /admin/orders/:id/profit', () => {
     const profit = await profitOf(orderId);
     expect((await profitOf(undecided.orderId)).infoLines).toEqual([]);
 
-    expect(profit.infoLines).toEqual([{ refundId: approved.id, buyerRefundMyr: '15.00', note: 'In Lazada finance' }]);
+    // Only the estimate exists, which does not net the refund.
+    expect(profit.infoLines).toEqual([{ refundId: approved.id, buyerRefundMyr: '15.00', note: 'Awaiting Lazada finance; not in the estimate' }]);
     expect(profit).toMatchObject({ profitMyr: '14.00', isFinal: false });
   });
 
