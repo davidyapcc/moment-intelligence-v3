@@ -1,4 +1,4 @@
-import { CANCELLED_STATUS, SETTLEMENT_SOURCE } from '../channels/channel-adapters.js';
+import { CANCELLED_STATUS, INCOME_ESTIMATE_LABEL, SETTLEMENT_SOURCE, type MarketplaceChannel } from '../channels/channel-adapters.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { SettlementKind, type Channel } from '../generated/prisma/enums.js';
 import { isAwaitingCredit } from '../refunds/refunds.js';
@@ -25,11 +25,17 @@ export const PROFIT_INCLUDE = {
 export type ProfitOrder = Prisma.OrderGetPayload<{ include: typeof PROFIT_INCLUDE }>;
 
 // A marketplace's own figures already net its refunds, so they are shown and not subtracted (ADR 0016).
-// `none` is for an order with no such entry at all, not even the estimate, as after a cancellation.
+// `awaiting` is for an order with only our estimate, which does not net them; `none` for no entry at all, as after a cancellation.
 const REFUND_NOTES = {
-  SHOPEE: { included: 'Included in Shopee escrow', none: 'No Shopee escrow for this order' },
-  LAZADA: { included: 'In Lazada finance', none: 'No Lazada finance figures for this order' },
+  SHOPEE: { included: 'Included in Shopee escrow', awaiting: 'Awaiting Shopee escrow; not in the estimate', none: 'No Shopee escrow for this order' },
+  LAZADA: { included: 'In Lazada finance', awaiting: 'Awaiting Lazada finance; not in the estimate', none: 'No Lazada finance figures for this order' },
 } as const;
+
+function refundNote(channel: MarketplaceChannel, entries: ProfitOrder['settlementEntries']): string {
+  const own = entries.filter((entry) => entry.source === SETTLEMENT_SOURCE[channel]);
+  if (own.some((entry) => entry.label !== INCOME_ESTIMATE_LABEL)) return REFUND_NOTES[channel].included;
+  return REFUND_NOTES[channel][own.length > 0 ? 'awaiting' : 'none'];
+}
 
 type Esim = ProfitOrder['items'][number]['esims'][number];
 
@@ -69,10 +75,7 @@ export function toOrderProfit(order: ProfitOrder) {
       entry.currency === 'USD' ? entry.amount.times(fxRateUsdMyr).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : entry.amount,
   }));
   const sum = (list: typeof entries) => list.reduce((total, entry) => total.plus(entry.amountMyr), new Prisma.Decimal(0)).toFixed(2);
-  const note =
-    channel === 'WEBSITE'
-      ? null
-      : REFUND_NOTES[channel][settlementEntries.some((entry) => entry.source === SETTLEMENT_SOURCE[channel]) ? 'included' : 'none'];
+  const note = channel === 'WEBSITE' ? null : refundNote(channel, settlementEntries);
   return {
     orderId: id,
     channel,

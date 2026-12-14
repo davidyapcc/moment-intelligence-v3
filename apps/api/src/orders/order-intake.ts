@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { SETTLEMENT_SOURCE } from '../channels/channel-adapters.js';
+import { INCOME_ESTIMATE_LABEL, SETTLEMENT_SOURCE } from '../channels/channel-adapters.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { Channel } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -106,6 +106,6 @@ async function recordIncome(tx: Prisma.TransactionClient, orderId: number, { cha
   const figure =
     channel === 'WEBSITE'
       ? { source: 'WEBSITE_PAYMENT' as const, label: 'Website payment', isFinal: true }
-      : { source: SETTLEMENT_SOURCE[channel], label: 'Order total (estimate)', isFinal: false };
+      : { source: SETTLEMENT_SOURCE[channel], label: INCOME_ESTIMATE_LABEL, isFinal: false };
   await tx.settlementEntry.create({ data: { orderId, kind: 'CHANNEL_INCOME', amount: total, currency: 'MYR', ...figure } });
 }

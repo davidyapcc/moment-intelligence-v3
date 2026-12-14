@@ -18,6 +18,9 @@ export const SETTLEMENT_SOURCE = { SHOPEE: 'SHOPEE_ESCROW', LAZADA: 'LAZADA_FINA
   SettlementSource
 >;
 
+/** Label of the order-total income written at intake until the platform's own figures replace it (ADR 0016). */
+export const INCOME_ESTIMATE_LABEL = 'Order total (estimate)';
+
 /** The raw status (Order.channelStatus) each platform gives a wholly cancelled order. */
 export const CANCELLED_STATUS = { SHOPEE: 'CANCELLED', LAZADA: 'canceled' } as const satisfies Record<MarketplaceChannel, string>;
 
