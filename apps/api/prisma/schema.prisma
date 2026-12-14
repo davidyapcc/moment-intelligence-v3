@@ -353,6 +353,8 @@ model SettlementEntry {
 
   /// An eSIM's cost is recorded at most once, so a retried job cannot count it twice.
   @@unique([esimId], where: raw("kind = 'ESIM_COST'"))
+  /// One provider credit per eSIM; recording it again corrects that entry.
+  @@unique([esimId], map: "SettlementEntry_esimId_provider_credit_key", where: raw("kind = 'PROVIDER_CREDIT'"))
   @@index([orderId])
   @@index([esimId])
 }

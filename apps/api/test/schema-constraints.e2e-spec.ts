@@ -188,7 +188,7 @@ describe('database constraints', () => {
     ).rejects.toThrow(/SettlementEntry_currency_check/);
   });
 
-  it('records the cost of an eSIM at most once, without blocking its other entries', async () => {
+  it('records the cost and the provider credit of an eSIM at most once each', async () => {
     const { order, esim } = await createEsim();
     const cost = {
       orderId: order.id,
@@ -201,9 +201,9 @@ describe('database constraints', () => {
     await prisma.settlementEntry.create({ data: cost });
 
     await expect(prisma.settlementEntry.create({ data: cost })).rejects.toMatchObject(UNIQUE_VIOLATION);
-    await expect(
-      prisma.settlementEntry.create({ data: { ...cost, kind: 'PROVIDER_CREDIT', amount: '1.00', source: 'ADMIN' } }),
-    ).resolves.toBeDefined();
+    const credit = { ...cost, kind: 'PROVIDER_CREDIT', amount: '1.00', source: 'ADMIN' } as const;
+    await expect(prisma.settlementEntry.create({ data: credit })).resolves.toBeDefined();
+    await expect(prisma.settlementEntry.create({ data: credit })).rejects.toMatchObject(UNIQUE_VIOLATION);
   });
 
   it.each([

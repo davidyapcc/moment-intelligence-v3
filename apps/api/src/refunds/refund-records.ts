@@ -1,4 +1,8 @@
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
+
+export function sum(amounts: Prisma.Decimal[]): Prisma.Decimal {
+  return amounts.reduce((total, amount) => total.plus(amount), new Prisma.Decimal(0));
+}
 
 /**
  * Every change to an order's refunds holds its row, so two cannot take the same eSIM. NO KEY UPDATE,
@@ -32,14 +36,13 @@ export async function recordCancellation(tx: Prisma.TransactionClient, orderId: 
   await tx.refundItem.deleteMany({ where: { esimId: { in: esimIds }, status: 'REQUESTED' } });
   await tx.refund.updateMany({ where: { orderId, status: 'REQUESTED', items: { none: {} } }, data: { status: 'REJECTED' } });
 
-  const [first, ...rest] = esims.map((esim) => esim.orderItem.unitPriceMyr);
   await tx.refund.create({
     data: {
       channel: 'SHOPEE',
       externalRefundId,
       orderId,
       status: 'APPROVED',
-      buyerRefundMyr: rest.reduce((sum, price) => sum.plus(price), first!),
+      buyerRefundMyr: sum(esims.map((esim) => esim.orderItem.unitPriceMyr)),
       items: { create: esimIds.map((esimId) => ({ esimId })) },
     },
   });

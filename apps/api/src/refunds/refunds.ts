@@ -3,7 +3,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import type { RefundStatus } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { esimUsage } from './esim-usage.js';
-import { lockOrder, markRefunded } from './refund-records.js';
+import { lockOrder, markRefunded, sum } from './refund-records.js';
 
 export const NO_SUCH_ORDER = 'No such order for this email';
 // shortcut: the newest only, no paging; page this once the back-office needs older ones.
@@ -153,10 +153,6 @@ const DECIDABLE = {
 } satisfies Prisma.RefundInclude;
 
 type DecidableRefund = Prisma.RefundGetPayload<{ include: typeof DECIDABLE }>;
-
-function sum(amounts: Prisma.Decimal[]): Prisma.Decimal {
-  return amounts.reduce((total, amount) => total.plus(amount), new Prisma.Decimal(0));
-}
 
 function toView({ order, items, ...refund }: Prisma.RefundGetPayload<{ include: typeof REFUND_VIEW }>) {
   const { id, channel, externalRefundId, status, buyerRefundMyr, createdAt, updatedAt } = refund;
