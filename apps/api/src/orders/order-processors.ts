@@ -4,23 +4,28 @@ import { UnrecoverableError, type Job } from 'bullmq';
 import { DELIVERIES_QUEUE, ORDERS_QUEUE, PURCHASES_QUEUE, type OutboxPayloads } from '../queue/outbox.js';
 import { EsimDelivery } from './esim-delivery.js';
 import { EsimPurchases } from './esim-purchases.js';
+import { MarketplaceReturns } from '../refunds/marketplace-returns.js';
 import { MarketplaceOrders } from './marketplace-orders.js';
 
 export const POLL_JOB = 'poll-orders';
 const MAX_PURCHASE_BACKOFF_MS = 10 * 60 * 1_000;
 
-/** Pushed orders to fetch, and the repeating poll. */
+/** Pushed orders and returns to fetch, and the repeating poll. */
 // Several at once, so a long poll does not hold pushes back; OrderIntake locks the order row.
 @Processor(ORDERS_QUEUE, { concurrency: 5 })
 export class OrdersProcessor extends WorkerHost {
   private readonly logger = new Logger(OrdersProcessor.name);
 
-  constructor(private readonly orders: MarketplaceOrders) {
+  constructor(
+    private readonly orders: MarketplaceOrders,
+    private readonly returns: MarketplaceReturns,
+  ) {
     super();
   }
 
   async process(job: Job): Promise<void> {
     if (job.name === POLL_JOB) return this.orders.poll();
+    if (job.name === 'fetch-return') return this.returns.handlePush(job.data as OutboxPayloads['fetch-return']);
     return this.orders.handlePush(job.data as OutboxPayloads['fetch-order']);
   }
 

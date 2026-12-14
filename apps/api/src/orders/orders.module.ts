@@ -5,6 +5,7 @@ import { ORDERS_QUEUE } from '../queue/outbox.js';
 import { PricingModule } from '../pricing/pricing.module.js';
 import { PricingService } from '../pricing/pricing.service.js';
 import { QueueModule } from '../queue/queue.module.js';
+import { RefundsModule } from '../refunds/refunds.module.js';
 import { AdminEsimsController } from './admin-esims.controller.js';
 import { EsimDelivery } from './esim-delivery.js';
 import { EsimPurchases } from './esim-purchases.js';
@@ -21,7 +22,7 @@ const POLL_INTERVAL_MS = 10 * 60 * 1_000;
 
 /** Order intake from all three channels, the eSIM purchases that follow, and their delivery. */
 @Module({
-  imports: [QueueModule, PricingModule],
+  imports: [QueueModule, PricingModule, RefundsModule],
   controllers: [WebsiteOrdersController, MarketplacePushController, ProviderWebhookController, AdminEsimsController],
   providers: [
     OrderIntake,

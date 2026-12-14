@@ -14,7 +14,9 @@ import {
 import type { Response } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '../generated/prisma/client.js';
+import { parseRequest } from '../http/parse-request.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NO_SUCH_ORDER, Refunds } from '../refunds/refunds.js';
 import { OrderIntake } from './order-intake.js';
 import { UNIT_PRICER, type UnitPricer } from './unit-pricer.js';
 
@@ -41,6 +43,15 @@ const placeOrderSchema = z.strictObject({
     .refine((items) => new Set(items.map((item) => item.variationId)).size === items.length, 'List each variation once'),
 });
 
+const refundRequestSchema = z.strictObject({
+  email: emailSchema,
+  esimIds: z
+    .array(z.int32().positive())
+    .min(1)
+    .max(MAX_ITEMS * MAX_QUANTITY)
+    .refine((ids) => new Set(ids).size === ids.length, 'List each eSIM once'),
+});
+
 type PlaceOrder = z.infer<typeof placeOrderSchema>;
 
 const ORDER_WITH_ITEMS = {
@@ -65,6 +76,7 @@ export class WebsiteOrdersController {
     private readonly prisma: PrismaService,
     private readonly intake: OrderIntake,
     @Inject(UNIT_PRICER) private readonly pricer: UnitPricer,
+    private readonly refunds: Refunds,
   ) {}
 
   /** 201 for a new order, 200 for a repeat of it, 409 for the same number with a different body. */
@@ -93,9 +105,7 @@ export class WebsiteOrdersController {
   async esims(@Param('orderNo') orderNo: string, @Query('email') email: unknown) {
     const parsed = emailSchema.safeParse(email);
     if (!parsed.success) throw new BadRequestException('email is required');
-    const order = orderNoSchema.safeParse(orderNo).success ? await this.find(orderNo) : null;
-    // A wrong email answers like a missing order, so order numbers cannot be probed.
-    if (order?.buyerEmail?.toLowerCase() !== parsed.data.toLowerCase()) throw new NotFoundException('No such order for this email');
+    const order = await this.findOwn(orderNo, parsed.data);
 
     const esims = await this.prisma.esim.findMany({
       where: { orderItem: { orderId: order.id }, status: { not: 'REFUNDED' } },
@@ -110,6 +120,21 @@ export class WebsiteOrdersController {
         return { id, productCode, status, iccid: isIssued ? iccid : null, lpaString: isIssued ? lpaString : null };
       }),
     };
+  }
+
+  /** Asks for a refund of some of the order's eSIMs; an admin decides it (ADR 0015). */
+  @Post(':orderNo/refunds')
+  async requestRefund(@Param('orderNo') orderNo: string, @Body() body: unknown) {
+    const { email, esimIds } = parseRequest(refundRequestSchema, body);
+    const order = await this.findOwn(orderNo, email);
+    return { orderNo, esimIds, ...(await this.refunds.request(order.id, esimIds)) };
+  }
+
+  /** The order, if the email is the buyer's. A wrong email answers like a missing order, so numbers cannot be probed. */
+  private async findOwn(orderNo: string, email: string): Promise<StoredOrder> {
+    const order = orderNoSchema.safeParse(orderNo).success ? await this.find(orderNo) : null;
+    if (order?.buyerEmail?.toLowerCase() !== email.toLowerCase()) throw new NotFoundException(NO_SUCH_ORDER);
+    return order;
   }
 
   private async create({ orderNo, buyer, items }: PlaceOrder): Promise<{ isNew: boolean }> {

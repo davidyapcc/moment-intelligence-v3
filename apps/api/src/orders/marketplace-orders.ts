@@ -43,6 +43,7 @@ export class MarketplaceOrders {
       externalOrderId,
       channelStatus: order.rawStatus,
       isReady: order.state === 'READY',
+      isCancelled: order.state === 'CANCELLED',
       placedAt: order.placedAt,
       lines: hasEsims ? [] : await this.toOurLines(channel, order.lines),
     });
