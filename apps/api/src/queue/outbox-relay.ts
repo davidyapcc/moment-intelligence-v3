@@ -3,7 +3,15 @@ import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } fro
 import type { Queue } from 'bullmq';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { DELIVERIES_QUEUE, LISTING_QUEUES, ORDERS_QUEUE, OUTBOX_ROUTES, PURCHASES_QUEUE, type OutboxType } from './outbox.js';
+import {
+  DELIVERIES_QUEUE,
+  LISTING_QUEUES,
+  ORDERS_QUEUE,
+  OUTBOX_ROUTES,
+  PURCHASES_QUEUE,
+  SETTLEMENTS_QUEUE,
+  type OutboxType,
+} from './outbox.js';
 
 const RELAY_INTERVAL_MS = 1_000;
 const BATCH_SIZE = 100;
@@ -31,6 +39,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     @InjectQueue(ORDERS_QUEUE) orders: Queue,
     @InjectQueue(PURCHASES_QUEUE) purchases: Queue,
     @InjectQueue(DELIVERIES_QUEUE) deliveries: Queue,
+    @InjectQueue(SETTLEMENTS_QUEUE) settlements: Queue,
     @InjectQueue(LISTING_QUEUES.SHOPEE) shopee: Queue,
     @InjectQueue(LISTING_QUEUES.LAZADA) lazada: Queue,
   ) {
@@ -38,6 +47,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
       [ORDERS_QUEUE]: orders,
       [PURCHASES_QUEUE]: purchases,
       [DELIVERIES_QUEUE]: deliveries,
+      [SETTLEMENTS_QUEUE]: settlements,
       [LISTING_QUEUES.SHOPEE]: shopee,
       [LISTING_QUEUES.LAZADA]: lazada,
     };

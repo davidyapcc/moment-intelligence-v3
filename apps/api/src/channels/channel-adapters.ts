@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders } from 'node:http';
-import type { Channel, RefundStatus, SettlementKind } from '../generated/prisma/enums.js';
+import type { Channel, RefundStatus, SettlementKind, SettlementSource } from '../generated/prisma/enums.js';
 
 /**
  * What Shopee and Lazada integrations implement (ADR 0010). Adapters turn platform shapes into
@@ -11,6 +11,12 @@ import type { Channel, RefundStatus, SettlementKind } from '../generated/prisma/
 export type MarketplaceChannel = Extract<Channel, 'SHOPEE' | 'LAZADA'>;
 
 export const MARKETPLACE_CHANNELS = ['SHOPEE', 'LAZADA'] as const satisfies readonly MarketplaceChannel[];
+
+/** The source a channel's own money figures are recorded under. */
+export const SETTLEMENT_SOURCE = { SHOPEE: 'SHOPEE_ESCROW', LAZADA: 'LAZADA_FINANCE' } as const satisfies Record<
+  MarketplaceChannel,
+  SettlementSource
+>;
 
 // ---------------------------------------------------------------------------
 // ListingPublisher

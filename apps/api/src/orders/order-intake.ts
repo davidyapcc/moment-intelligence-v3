@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { Prisma } from '../generated/prisma/client.js';
+import { SETTLEMENT_SOURCE } from '../channels/channel-adapters.js';
+import { Prisma } from '../generated/prisma/client.js';
 import type { Channel } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { writeOutbox } from '../queue/outbox.js';
@@ -53,11 +54,16 @@ export class OrderIntake {
         skipDuplicates: true,
       });
       // Holds the row until commit, so two sightings at once cannot both create its eSIMs.
-      const [{ id }] = await tx.$queryRaw<[{ id: number }]>`
-        SELECT id FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR NO KEY UPDATE`;
+      const [{ id, previousStatus }] = await tx.$queryRaw<[{ id: number; previousStatus: string | null }]>`
+        SELECT id, "channelStatus" AS "previousStatus" FROM "Order" WHERE channel = ${channel}::"Channel" AND "externalOrderId" = ${externalOrderId} FOR NO KEY UPDATE`;
       if (count === 0) await tx.order.update({ where: { id }, data: { channelStatus } });
 
       const hasEsims = (await tx.esim.count({ where: { orderItem: { orderId: id } } })) > 0;
+      // The money will not come, so figures that are not final go, once: on the sighting that first says cancelled,
+      // so what a later sync records stays.
+      if (hasEsims && order.isCancelled && channelStatus !== previousStatus && channel !== 'WEBSITE') {
+        await tx.settlementEntry.deleteMany({ where: { orderId: id, source: SETTLEMENT_SOURCE[channel], isFinal: false } });
+      }
       // Shopee only: Lazada's cancellations also arrive as returns, and would be refunded twice.
       if (hasEsims && order.isCancelled && channel === 'SHOPEE') {
         const refunded = await recordCancellation(tx, id, externalOrderId);
@@ -66,7 +72,10 @@ export class OrderIntake {
       if (!hasEsims && order.lines.length > 0) {
         await tx.orderItem.deleteMany({ where: { orderId: id } });
         await tx.orderItem.createMany({ data: order.lines.map((line) => ({ ...line, orderId: id })) });
-        if (order.isReady) await createEsims(tx, id);
+        if (order.isReady) {
+          await createEsims(tx, id);
+          await recordIncome(tx, id, order);
+        }
       }
       return { isNew: count === 1 };
     });
@@ -86,4 +95,17 @@ async function createEsims(tx: Prisma.TransactionClient, orderId: number): Promi
     select: { id: true },
   });
   await writeOutbox(tx, 'buy-esim', esims.map(({ id }) => ({ esimId: id })));
+}
+
+/**
+ * The order total, written once, with the eSIMs, so an unpaid order counts nothing. Final on the website;
+ * on a marketplace an estimate the settlement sync replaces (ADR 0016).
+ */
+async function recordIncome(tx: Prisma.TransactionClient, orderId: number, { channel, lines }: IncomingOrder): Promise<void> {
+  const total = lines.reduce((sum, line) => sum.plus(new Prisma.Decimal(line.unitPriceMyr).times(line.quantity)), new Prisma.Decimal(0));
+  const figure =
+    channel === 'WEBSITE'
+      ? { source: 'WEBSITE_PAYMENT' as const, label: 'Website payment', isFinal: true }
+      : { source: SETTLEMENT_SOURCE[channel], label: 'Order total (estimate)', isFinal: false };
+  await tx.settlementEntry.create({ data: { orderId, kind: 'CHANNEL_INCOME', amount: total, currency: 'MYR', ...figure } });
 }

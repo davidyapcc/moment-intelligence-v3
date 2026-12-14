@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CHANNEL_REGISTRY, type ChannelRegistry, type ChannelReturn, type MarketplaceChannel } from '../channels/channel-adapters.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { OutboxPayloads } from '../queue/outbox.js';
+import { writeOutbox, type OutboxPayloads } from '../queue/outbox.js';
 import { lockOrder, markRefunded } from './refund-records.js';
 import { pickEsims, ReturnMismatchError, type ReturnableEsim } from './return-picks.js';
 
@@ -101,7 +101,11 @@ export class MarketplaceReturns {
         .filter((esimId) => !existing?.items.some((item) => item.esimId === esimId))
         .map((esimId) => ({ refundId: id, esimId, status })),
     });
-    if (status === 'APPROVED') await markRefunded(tx, esimIds);
+    if (status === 'APPROVED') {
+      await markRefunded(tx, esimIds);
+      // The platform's figures may have changed, even ones already final (ADR 0016).
+      await writeOutbox(tx, 'resync-settlement', [{ orderId }]);
+    }
     return id;
   }
 

@@ -9,6 +9,16 @@ export const NO_SUCH_ORDER = 'No such order for this email';
 // shortcut: the newest only, no paging; page this once the back-office needs older ones.
 const LIST_LIMIT = 500;
 
+/** A refunded eSIM still waiting for the provider to say what it credits. `providerPurchases`: those with an ICCID. */
+export function isAwaitingCredit(item: {
+  status: RefundStatus;
+  providerCreditUsd: Prisma.Decimal | null;
+  esim: { iccid: string | null; providerPurchases: unknown[] };
+}): boolean {
+  const { status, providerCreditUsd, esim } = item;
+  return status === 'APPROVED' && providerCreditUsd === null && (esim.iccid !== null || esim.providerPurchases.length > 0);
+}
+
 /** Actually bought: only such an eSIM has a cost the provider can credit (ADR 0015). */
 const BOUGHT: Prisma.EsimWhereInput = { OR: [{ iccid: { not: null } }, { providerPurchases: { some: { iccid: { not: null } } } }] };
 
@@ -69,7 +79,15 @@ export class Refunds {
       const esimIds = items.map((item) => item.esimId);
       await markRefunded(tx, esimIds);
       await tx.settlementEntry.create({
-        data: { orderId, kind: 'BUYER_REFUND', amount: amount.negated(), currency: 'MYR', source: 'WEBSITE_PAYMENT', isFinal: true },
+        data: {
+          orderId,
+          kind: 'BUYER_REFUND',
+          amount: amount.negated(),
+          currency: 'MYR',
+          source: 'WEBSITE_PAYMENT',
+          label: 'Buyer refund',
+          isFinal: true,
+        },
       });
     });
     return this.view(refundId);
@@ -106,7 +124,16 @@ export class Refunds {
       if (entry) await tx.settlementEntry.update({ where: { id: entry.id }, data: { amount: credit } });
       else {
         await tx.settlementEntry.create({
-          data: { orderId: refund.orderId, esimId, kind: 'PROVIDER_CREDIT', amount: credit, currency: 'USD', source: 'ADMIN', isFinal: true },
+          data: {
+            orderId: refund.orderId,
+            esimId,
+            kind: 'PROVIDER_CREDIT',
+            amount: credit,
+            currency: 'USD',
+            source: 'ADMIN',
+            label: 'Provider credit',
+            isFinal: true,
+          },
         });
       }
       return item.refundId;
@@ -173,7 +200,7 @@ function toView({ order, items, ...refund }: Prisma.RefundGetPayload<{ include: 
       usage: esimUsage(esim),
       costUsd: esim.costUsd.toFixed(2),
       providerCreditUsd: providerCreditUsd?.toFixed(2) ?? null,
-      awaitingCredit: status === 'APPROVED' && providerCreditUsd === null && (esim.iccid !== null || esim.providerPurchases.length > 0),
+      awaitingCredit: isAwaitingCredit({ status, providerCreditUsd, esim }),
       flaggedReason: esim.flaggedReason,
     })),
   };

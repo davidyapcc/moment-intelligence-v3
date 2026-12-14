@@ -6,6 +6,8 @@ import { LISTING_PRICES_CHANGED } from '../pricing/outbox-types.js';
 export const ORDERS_QUEUE = 'orders';
 export const PURCHASES_QUEUE = 'purchases';
 export const DELIVERIES_QUEUE = 'deliveries';
+/** The repeating settlement sync, and one more sync of an order after a marketplace refund. */
+export const SETTLEMENTS_QUEUE = 'settlements';
 /** One queue per marketplace, worked one job at a time, so two jobs for a listing never overlap (ADR 0014). */
 export const LISTING_QUEUES: Record<MarketplaceChannel, string> = { SHOPEE: 'listings-shopee', LAZADA: 'listings-lazada' };
 export const PUBLISH_LISTING = 'publish-listing';
@@ -18,6 +20,7 @@ export interface OutboxPayloads {
   'fetch-return': { channel: MarketplaceChannel; externalRefundId: string; inboundEventId: number };
   'buy-esim': { esimId: number };
   'deliver-esim': { esimId: number };
+  'resync-settlement': { orderId: number };
   [PUBLISH_LISTING]: { listingId: number };
   [LISTING_PRICES_CHANGED]: { listingId: number };
 }
@@ -42,6 +45,9 @@ export const OUTBOX_ROUTES: Record<OutboxType, { queue?: string; job: JobsOption
   // shortcut: about 40 minutes of retries, each sending the message again, then the eSIM stays ISSUED
   // (listed by GET /admin/esims?status=ISSUED); add a sweeper or a redeliver action if that happens.
   'deliver-esim': { queue: DELIVERIES_QUEUE, job: { attempts: 10, backoff: { type: 'exponential', delay: RETRY_DELAY_MS } } },
+  // shortcut: one fetch after the refund, retried for about an hour. A platform that books the refund later,
+  // or is down longer, is missed once figures are final; add a delayed second fetch if that happens.
+  'resync-settlement': { queue: SETTLEMENTS_QUEUE, job: { attempts: 8, backoff: { type: 'exponential', delay: 30_000 } } },
   [PUBLISH_LISTING]: { job: LISTING_JOB },
   [LISTING_PRICES_CHANGED]: { job: LISTING_JOB },
 };
