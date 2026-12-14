@@ -4,9 +4,10 @@ The analytical report is profit by day × channel × destination, with the refun
 
 - **Destination** is the product's `countryGroup` as stored (`HK|MO`, or a whole region). A regional plan is not spread across its countries, which would mean inventing a split.
 - **Day** is the order's `placedAt` in Malaysia time (UTC+8), where the business and its buyers are. Settlements and refunds that arrive later count toward the day the order was placed, so a day's figure moves until its orders settle.
-- **Money for the whole order** (channel income, fees, website buyer refunds) is split across the order's items in proportion to each item's sale value (`unitPriceMyr × quantity`); any rounding remainder goes to the largest item. Entries for one eSIM (cost, provider credit) go to that eSIM's destination.
+- **Money for the whole order** (channel income, fees, website buyer refunds) is split across the order's items in proportion to each item's sale value (`unitPriceMyr × quantity`); any rounding remainder goes to the largest item. Each kind of money is split on its own, so every column of the report adds up. Entries for one eSIM (cost, provider credit) go to that eSIM's destination.
 - **Refund rate** is refunded eSIMs that were bought ÷ eSIMs bought, for the orders in the row.
 - **Estimates are included.** Each row counts its orders whose figures aren't final yet, so a reader sees how firm the number is.
+- **An order never paid** (no entry and no eSIM) is in no row: nothing was earned or spent.
 
 The report is read at `GET /admin/reports/profit?from&to&channel` (admin guard) and printed by `pnpm report:profit`. Both sum DAV-14's per-order profit in code, so the conversion and rounding of ADR 0016 live in one place.
 
@@ -20,4 +21,4 @@ The report is read at `GET /admin/reports/profit?from&to&channel` (admin guard) 
 
 ## Consequences
 
-Recent rows are mostly estimates until marketplaces settle. A day's profit changes after the day ends. An order mixing destinations shows estimated shares of its income per destination, not amounts the platform reported for each.
+Recent rows are mostly estimates until marketplaces settle. A day's profit changes after the day ends. An order mixing destinations shows estimated shares of its income per destination, not amounts the platform reported for each. Its website buyer refund is shared the same way, so part of it lands on destinations whose eSIMs were not refunded.

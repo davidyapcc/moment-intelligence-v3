@@ -4,14 +4,15 @@ import type { Queue } from 'bullmq';
 import { SETTLEMENTS_QUEUE } from '../queue/outbox.js';
 import { QueueModule } from '../queue/queue.module.js';
 import { AdminProfitController } from './admin-profit.controller.js';
+import { AdminReportController } from './admin-report.controller.js';
 import { SettlementsProcessor, SettlementSync, SYNC_JOB } from './settlement-sync.js';
 
 const SYNC_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
-/** Profit per order, and the settlement sync that turns its estimates into the channels' figures. */
+/** Profit per order and its report, and the settlement sync that turns its estimates into the channels' figures. */
 @Module({
   imports: [QueueModule],
-  controllers: [AdminProfitController],
+  controllers: [AdminProfitController, AdminReportController],
   providers: [SettlementSync, SettlementsProcessor],
 })
 export class ProfitModule implements OnApplicationBootstrap {

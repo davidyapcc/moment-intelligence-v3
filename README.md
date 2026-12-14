@@ -1,8 +1,20 @@
 # eSIM channel management (v3)
 
-Lists, prices, sells, delivers and refunds travel eSIMs on the website, Shopee and Lazada, buying each eSIM from an upstream provider. Domain language: [CONTEXT.md](CONTEXT.md). Decisions: [docs/adr/](docs/adr/).
+Lists, prices, sells, delivers and refunds travel eSIMs on the website, Shopee and Lazada, buying each eSIM from an upstream provider one at a time. There are no live credentials, so the provider and both marketplaces have in-memory stubs beside their real clients.
 
-## Layout
+See every scenario run in one command, after [setup](#4-start-from-a-clean-machine): `pnpm demo`.
+
+1. [Framework, database and libraries](#1-framework-database-and-libraries)
+2. [Database structure](#2-database-structure)
+3. [Listing grouping](#3-listing-grouping)
+4. [Start from a clean machine](#4-start-from-a-clean-machine)
+5. [Tests](#5-tests)
+6. [Assumptions](#6-assumptions)
+7. [Next steps](#7-next-steps)
+
+How each flow works: [orders](#orders), [refunds](#refunds), [profit](#profit), [the report](#report).
+
+Domain language: [CONTEXT.md](CONTEXT.md). Decisions and their alternatives: [docs/adr/](docs/adr/).
 
 | Path | What |
 | --- | --- |
@@ -10,57 +22,114 @@ Lists, prices, sells, delivers and refunds travel eSIMs on the website, Shopee a
 | `apps/admin` | Placeholder for the Next.js back-office (later slice) |
 | `docker-compose.yml` | Postgres (`esim` and `esim_test` databases) and Redis; the API under the `full` profile |
 
-## Start from a clean checkout
+## 1. Framework, database and libraries
 
-Needs Node 22.9+, pnpm 12 and Docker.
+TypeScript on the team's own kind of stack, each piece picked for what this domain needs ([ADR 0005](docs/adr/0005-stack.md) has the alternatives).
 
-```bash
-cp .env.example .env
-pnpm install
-pnpm db:up
-pnpm db:migrate
-pnpm db:seed
-pnpm dev
+| Choice | Why |
+| --- | --- |
+| **NestJS 12** | Modules map onto the slices (catalogue, listings, pricing, channels, orders, provider, refunds, profit), and dependency injection swaps the provider and Shopee/Lazada for stubs, which matters with no live credentials. |
+| **Postgres 17** | Real `Decimal` and enums, partial unique indexes (at most one live provider purchase per eSIM, one cost per eSIM) and `FOR UPDATE SKIP LOCKED`. Idempotency rests on these constraints, not on checks in code. |
+| **Prisma 7** | Required by the brief; the current major version, with the `pg` driver adapter. CHECK constraints it cannot express are written into the migrations. |
+| **BullMQ on Redis**, behind an outbox | Retries, backoff and concurrency for buying, delivering, publishing and syncing. Work is written to an outbox table in the same transaction as its cause, so a crash cannot lose it ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). |
+| **zod 4** | One way to validate everything untrusted: request bodies, environment, catalogue, provider webhooks and marketplace payloads. |
+| **Vitest + supertest** | Tests run against a real Postgres and Redis: a mocked database would prove nothing about idempotency or refunds. |
+| **pnpm workspace, Docker Compose** | One command for the databases; the API has its own Dockerfile. |
+
+## 2. Database structure
+
+[`apps/api/prisma/schema.prisma`](apps/api/prisma/schema.prisma), in the terms of [CONTEXT.md](CONTEXT.md). Key columns only:
+
+```mermaid
+erDiagram
+  ProviderProduct ||--o{ Variation : "sold as (once per channel)"
+  Listing ||--|{ Variation : groups
+  Variation ||--o{ OrderItem : "bought as"
+  Order ||--|{ OrderItem : contains
+  OrderItem ||--o{ Esim : "one per unit, once paid"
+  Esim ||--o{ ProviderPurchase : "at most one live"
+  Order ||--o{ Refund : has
+  Refund ||--|{ RefundItem : covers
+  Esim ||--o{ RefundItem : "refunded at most once"
+  Order ||--o{ SettlementEntry : "money in and out"
+  Esim |o--o{ SettlementEntry : "cost and credit"
+
+  ProviderProduct {
+    string productCode UK
+    string countryGroup
+    enum type "day pass or data plan"
+    decimal netPriceUsd
+  }
+  Listing {
+    enum channel
+    string[] tierNames "up to 2"
+    enum publishStatus
+    string externalItemId "platform id"
+  }
+  Variation {
+    enum channel UK "unique with providerProductId"
+    string[] tierValues
+    decimal overridePriceMyr "null = default price"
+    decimal pushedPriceMyr
+  }
+  Order {
+    enum channel UK "unique with externalOrderId"
+    string externalOrderId UK
+    decimal fxRateUsdMyr "snapshot"
+    datetime placedAt
+  }
+  OrderItem {
+    int quantity
+    decimal unitPriceMyr "price at sale"
+    string[] externalLineIds "Lazada, one per unit"
+  }
+  Esim {
+    enum status "our state"
+    string iccid UK
+    string lpaString "QR content"
+    decimal costUsd
+    string profileStatus "provider's view"
+  }
+  ProviderPurchase {
+    string idempotencyKey UK
+    string orderNo UK
+    enum status
+  }
+  Refund {
+    enum channel UK "unique with externalRefundId"
+    enum status
+    decimal buyerRefundMyr
+  }
+  RefundItem {
+    enum status "copied from Refund"
+    decimal providerCreditUsd "null until recorded"
+  }
+  SettlementEntry {
+    enum kind
+    decimal amount "signed"
+    enum currency
+    enum source
+    boolean isFinal
+  }
 ```
 
-`pnpm install` also generates the Prisma client. `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`. `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL` and saves each channel's [listings](#listings) and queues the Shopee and Lazada ones to [publish](#publishing-and-price-pushes) once the app runs; re-running it changes nothing (in Docker: `docker compose exec api node dist/seed.js`). The API listens on `http://localhost:3000`, and `GET /health` checks Postgres and Redis.
+Standalone: `PricingConfig` (one row), `InboundEvent`, `OutboxMessage`, `ChannelCredential`.
 
-To run the API in Docker too (it applies migrations on start):
+### Why it is shaped this way
 
-```bash
-docker compose --profile full up -d --build
-```
+- **Catalogue and listings.** A `ProviderProduct` is one provider catalogue item (`productCode` unique) with its current `netPriceUsd` and an `ACTIVE`/`DISCONTINUED` status. A `Listing` belongs to one channel and names up to two tiers; each `Variation` picks one tier value per tier (unique per listing) and maps to one provider product. A variation stores its listing's channel, so that (channel, provider product) can be unique, and a composite foreign key keeps that channel equal to the listing's ([ADR 0001](docs/adr/0001-listing-belongs-to-one-channel.md)). `flaggedReason` marks a listing a cost change pushed past its channel's limits ([ADR 0008](docs/adr/0008-listing-grouping.md)).
+- **Prices.** Only `overridePriceMyr` is stored. The default price is worked out from `netPriceUsd x markup x fxRateUsdMyr`, which live in the one-row `PricingConfig` (1.5 and 4.00, inserted by the migration). Orders copy `unitPriceMyr` and `fxRateUsdMyr`, so later changes never rewrite them ([ADR 0006](docs/adr/0006-schema-shape.md)).
+- **Orders.** An `Order` is unique on (channel, external order id), so the same order arriving twice fails. It stores the channel's raw status but no status of its own: that is derived from its eSIMs and refunds.
+- **eSIMs and provider purchases.** Each unit of an order item is an `Esim` with our own state (`PENDING` to `DELIVERED`, `FAILED` or `REFUNDED`), kept apart from the provider's order and profile statuses. Each request to the provider is a `ProviderPurchase` with a unique idempotency key, `orderNo` and `channelOrderNo`. A partial unique index allows only one purchase per eSIM that is not `FAILED`, so a retry after a failure gets a new row and key ([ADR 0002](docs/adr/0002-provider-purchase-separate-from-esim.md)).
+- **Refunds.** A `Refund` (unique on channel + external refund id) holds the buyer refund for one order. Each `RefundItem` covers one eSIM and its provider credit (null until an admin records it, zero allowed). The refund's status is copied onto its items by a cascading foreign key, so a partial unique index on items that are not `REJECTED` stops an eSIM being refunded twice, while a rejected request can still be made again.
+- **Money.** Money columns are `Decimal(12,2)` with the currency in the name. `SettlementEntry` is the ledger profit is summed from ([ADR 0004](docs/adr/0004-profit-from-settlement-ledger.md)). Its `amount` is signed (money in `>= 0`, money out `<= 0`, enforced by a CHECK on its `kind`) and its `currency` column says which (USD for eSIM costs and provider credits, MYR for the rest, also a CHECK), so profit is the sum with USD entries converted at the order's rate. Partial unique indexes allow only one `ESIM_COST` and one `PROVIDER_CREDIT` entry per eSIM, so a retried job cannot count a cost twice, nor a repeated recording a credit.
+- **Plumbing.** `InboundEvent` is unique on (source, dedupe key), so a repeated webhook fails its insert ([ADR 0007](docs/adr/0007-inbound-event-dedupe.md)). `OutboxMessage` holds async work written in the same transaction as its cause ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). `ChannelCredential` keeps each marketplace shop's rotating tokens.
 
-## Tests
+CHECK constraints (quantities, signs, currencies, at most two tiers, one data allowance per product, the single pricing row) are written by hand at the end of the migration, since Prisma cannot express them.
 
-```bash
-pnpm test
-```
+Order status is not stored: it follows from the eSIMs and refunds, so a partial refund cannot leave it stale ([ADR 0006](docs/adr/0006-schema-shape.md)). An eSIM's own state is kept apart from the provider's statuses, so a late provider event can never bring a refunded eSIM back.
 
-Vitest runs two projects:
-
-- **unit**: `apps/api/src/**/*.spec.ts`, no services needed.
-- **db**: `apps/api/test/**/*.e2e-spec.ts`, Nest app + supertest against the `esim_test` database. The run migrates `esim_test` first, and every file starts from empty tables, so files run one at a time. Tests queue jobs in their own Redis database (`TEST_REDIS_URL`, default 15), so a running app does not pick them up. `TEST_DATABASE_URL` must name a database ending in `_test`, because the suite wipes it.
-
-Compose creates `esim_test` the first time the Postgres volume starts. If your volume predates that, run `docker compose down -v` and `pnpm db:up` again.
-
-## Environment
-
-Every variable is listed in [.env.example](.env.example) and checked with zod at startup; the API refuses to start with a missing or invalid one. Provider, Shopee and Lazada values are placeholders: there are no live credentials.
-
-Admin routes use `@UseGuards(AdminApiKeyGuard)` and expect the `x-admin-api-key` header to equal `ADMIN_API_KEY`.
-
-## Provider
-
-Inject `PROVIDER_CLIENT` for `createOrder` (returns the provider `orderNo`) and `findOrders`. `PROVIDER_MODE=http` calls `PROVIDER_BASE_URL`, caching the token and replacing it on expiry or code `2003`/`2004`; `PROVIDER_MODE=stub` (the default in `.env.example`, since the provider has no sandbox) is an in-memory provider that also builds signed order-created webhooks. Failures are a `ProviderError` whose `retryable` says whether to retry with the same idempotency key. `verifyWebhook(body, PROVIDER_WEBHOOK_SECRET)` checks a webhook's signature; arrays are signed with index paths ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
-
-## Channels
-
-Shopee and Lazada sit behind four interfaces in `apps/api/src/channels/channel-adapters.ts` (`ListingPublisher`, `OrderFeed`, `SettlementFeed`, `ReturnFeed`), looked up per channel through `CHANNEL_REGISTRY`; the website has no entry, so there is nothing to push or fetch for it ([ADR 0010](docs/adr/0010-channel-adapters.md)). `CHANNEL_MODE=stub` (the default) serves an in-memory `StubChannel` per channel with canned orders, settlements, returns and signed pushes for tests. `CHANNEL_MODE=http` serves the real Shopee client (`apps/api/src/channels/shopee/`, needs `SHOPEE_BASE_URL`, `SHOPEE_SHOP_ID` and `SHOPEE_PUSH_CALLBACK_URL`), and the real Lazada client (below). With no live shop, the Shopee client is tested only against a local HTTP server: it refuses listings over Shopee's limits before calling the API, and its errors say whether a retry can help (`ShopeeError.retryable`). Platform clients get a shop's access token from `withShopToken`, which refreshes it under a row lock so a single-use refresh token is never spent twice. Listing fields we do not model come from `LISTING_DEFAULTS` (placeholders).
-
-**Lazada** (`apps/api/src/channels/lazada/`, used when `CHANNEL_MODE=http`): calls `api.lazada.com.my` signed per Lazada's documented scheme for the seller in `LAZADA_SELLER_ID`. `pnpm build && pnpm --filter api lazada:authorize <code>` exchanges a seller's authorization code, saves its tokens and prints the seller id for `LAZADA_SELLER_ID` (run it before switching to `CHANNEL_MODE=http`, which needs that id to start); after that `withShopToken` refreshes them, and a warning is logged when the refresh token may end within a week of the next refresh, since refreshing never extends it and the seller must authorize again. Listings over Lazada's limits (2 tiers, 50 values per tier, 60 variations, 15/20-character names and values, no `"^~<>|`) are refused before any call. Orders arrive one item per unit and are grouped into quantities; `markDelivered` uses Lazada's digital-goods delivery. `listUpdatedOrders(since, until)` returns the ids of orders updated in a window through `/orders/get`, splitting the window when it holds more than the 5,100 orders the offset limit reaches, for the poll job of ADR 0012. Finance transactions map to settlement entries by `fee_type` (ADR 0010), and reverse-order amounts, which Lazada sends in cents, are converted to MYR. A `LazadaError` says whether a failure is `retryable` (rate limits, 5xx, timeouts, garbled replies, Lazada-side `ISP` errors) or permanent. Everything is tested against a local HTTP server; no live shop has been called, and these are unconfirmed: the JSON `payload` for SKU removal and price updates (Lazada's examples are XML), and adding variations to a live item through `/product/update` with `AssociatedSku` (DOC 120259) while the API page also lists "skuId is a mandatory field" (error 4216).
-
-## Listings
+## 3. Listing grouping
 
 The 570 provider products are grouped into listings by one rule for every channel ([ADR 0008](docs/adr/0008-listing-grouping.md)); only the channel's listing limits change. The rule is the pure function `groupListings(products, limits, pricing)` in `apps/api/src/listings/group-listings.ts`, with the limits in `listing-limits.ts`.
 
@@ -69,6 +138,16 @@ The 570 provider products are grouped into listings by one rule for every channe
 3. **Fewest listings.** Each grid is cut by straight cuts into the fewest blocks that pass the limits: a guillotine DP over every sub-block (at most 2,790 per grid; the whole catalogue groups in well under a second). Ties go to cuts along Days only (every listing keeps all its data values and the buyer picks a trip length), then to the most even sizes (the smallest listing as large as possible), then to the earliest cut, so the result is deterministic.
 4. **7× on Shopee** is checked on default prices rounded to the cent. The default price is linear in cost, so the cuts depend on cost ratios, not on the markup or exchange rate.
 5. **Nothing is dropped.** Any single product passes every limit, so all 570 are listed on every channel. A product a longer plan with the same data beats on price is flagged for an admin instead (only the China 1GB data plan for 5 days).
+
+**How each limit is met** ([ADR 0008](docs/adr/0008-listing-grouping.md)); `checkListing` verifies every generated listing over the whole catalogue in `group-listings.catalogue.spec.ts`.
+
+| Limit | Shopee MY | Lazada MY | Website |
+|---|---|---|---|
+| Tiers per listing | 2 | 2 | 2 (our choice) |
+| Values per tier | 20 | 50 | none |
+| Variations per listing | 50 | 60 | none |
+| Highest ÷ lowest price | ≤ 7× | none | none |
+| Tier name / value length | — | 15 / 20 characters | none |
 
 Shopee needs the most listings because 7× binds: data plans split into 1-5GB and 10-50GB, and day passes into trip-length bands. Lazada only splits Hong Kong & Macau's 90-variation day-pass grid (60 at most) into two 45s; the website keeps one listing per grid.
 
@@ -179,7 +258,157 @@ Limits: no values per tier limit, no variations limit, no price-ratio limit.
 
 - `A-0047-ES-AU-MQ-T-K7-5D/60D-1GB`: China Data Plan 1GB, 5 Days costs MYR 8.76, more than 7 Days at MYR 8.40
 
-## Pricing
+## 4. Start from a clean machine
+
+Needs Node 22.9+, pnpm 12 and Docker.
+
+```bash
+cp .env.example .env
+```
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm db:up
+```
+
+```bash
+pnpm db:migrate
+```
+
+```bash
+pnpm db:seed
+```
+
+```bash
+pnpm dev
+```
+
+- `pnpm install` also generates the Prisma client.
+- `pnpm db:up` starts Postgres on `localhost:5435` and Redis on `localhost:6380`.
+- `pnpm db:migrate` applies the migrations in `apps/api/prisma/migrations`.
+- `pnpm db:seed` builds the API, imports the provider catalogue (`apps/api/prisma/seed/provider-products.json`, 570 products) into `DATABASE_URL`, saves each channel's [listings](#3-listing-grouping) and queues the Shopee and Lazada ones to [publish](#publishing-and-price-pushes) once the app runs. Re-running it changes nothing.
+- `pnpm dev` serves `http://localhost:3000`; `GET /health` checks Postgres and Redis.
+
+To run the API in Docker too (it applies migrations on start):
+
+```bash
+docker compose --profile full up -d --build
+```
+
+Then seed with `docker compose exec api node dist/seed.js`.
+
+### Environment variables
+
+`.env.example` works as copied for everything here. All are checked with zod at startup, and the API refuses to start with a missing or invalid one.
+
+| Variable | What |
+| --- | --- |
+| `DATABASE_URL`, `REDIS_URL`, `PORT` | Where the app's data and queues are, and the port it serves |
+| `TEST_DATABASE_URL`, `TEST_REDIS_URL` | For tests only. The database is wiped, so its name must end in `_test` |
+| `ADMIN_API_KEY` | Sent as `x-admin-api-key` on admin routes; at least 32 characters |
+| `PROVIDER_MODE` | `stub` (in-memory, as shipped) or `http` |
+| `PROVIDER_BASE_URL`, `PROVIDER_ACCOUNT_ID`, `PROVIDER_SECRET` | The provider's API; placeholders |
+| `PROVIDER_WEBHOOK_SECRET` | Checks the provider's webhook signatures |
+| `CHANNEL_MODE` | `stub` (as shipped) or `http` |
+| `SHOPEE_PARTNER_ID`, `SHOPEE_PARTNER_KEY`, `SHOPEE_BASE_URL`, `SHOPEE_SHOP_ID`, `SHOPEE_PUSH_CALLBACK_URL` | Shopee app and shop; the last three are needed with `http` |
+| `LAZADA_APP_KEY`, `LAZADA_APP_SECRET`, `LAZADA_SELLER_ID` | Lazada app and seller; the last is needed with `http` |
+
+### Walk through the scenarios
+
+```bash
+pnpm demo
+```
+
+Boots the app in-process with the stub provider and channels and drives it over HTTP and signed stub pushes: website order, Shopee multi-item order, duplicate order push, duplicate provider webhook, provider failure and retry, refunds before activation, after use and partial on the website, Shopee and Lazada (Lazada's partial one matched by line id, and also the after-use case), a provider webhook arriving after a refund, profit per order and the report. Each step asserts its outcome. It needs only Postgres and Redis (no `pnpm dev`; stop one that is running, as the two would take each other's work), adds its orders to the seeded `DATABASE_URL`, and can be run again. It refuses to run unless both stubs are on. Like `pnpm dev`, it publishes any listings still queued; in stub mode the published items are forgotten when it exits ([Publishing](#publishing-and-price-pushes)).
+
+```bash
+pnpm report:profit
+```
+
+```bash
+pnpm listings:print
+```
+
+## 5. Tests
+
+With `pnpm db:up` running:
+
+```bash
+pnpm test
+```
+
+```bash
+pnpm --filter api typecheck
+```
+
+Vitest runs two projects:
+
+- **unit**: `apps/api/src/**/*.spec.ts`, no services needed.
+- **db**: `apps/api/test/**/*.e2e-spec.ts`, Nest app + supertest against the `esim_test` database. The run migrates it first, and every file starts from empty tables, so files run one at a time. Tests queue jobs in their own Redis database (`TEST_REDIS_URL`, default 15). Compose creates `esim_test` the first time the Postgres volume starts; if your volume predates that, run `docker compose down -v` and `pnpm db:up` again.
+
+| What is covered | Where |
+| --- | --- |
+| Grouping: every limit, every product listed once, over the whole catalogue | `src/listings/*.spec.ts` |
+| Catalogue import and normalisation, listing generation | `test/catalogue-import`, `test/listings-generate`, `src/catalogue` |
+| Database rules: the unique and CHECK constraints that idempotency and money rest on | `test/schema-constraints` |
+| Default and override prices, the 7× guard, publishing and price pushes with retries | `test/pricing`, `test/publishing` |
+| Orders: all three channels, duplicates, concurrent sightings, push and poll | `test/order-intake` |
+| Provider webhooks: duplicates, failures, late success, delivery | `test/provider-webhook` |
+| Refunds: before activation, after use, partial, returns out of order, cancellations, provider credit | `test/refunds` |
+| Profit per order, settlement sync, FX rounding, the report's split, day boundary and refund rate | `test/profit`, `test/profit-report`, `src/profit` |
+| Provider client, signatures, Shopee and Lazada clients against a local HTTP server | `src/provider`, `src/channels` |
+
+Not covered: no live provider or shop has been called, and `pnpm demo` is a walkthrough, not part of `pnpm test`.
+
+## 6. Assumptions
+
+**Catalogue and listings**
+
+- **Unlimited detection:** a day pass is unlimited when it has no `highSpeed` cap and its `ruleDesc` starts with "Unlimited". A day pass with neither is rejected at import, not guessed. Hong Kong & Macau's 100GB/Day passes are capped, but are its top tier and listed apart like unlimited ones.
+- **Dropped products:** none. All 570 are listed on every channel; one that costs more than a longer plan is flagged for an admin ([ADR 0008](docs/adr/0008-listing-grouping.md)).
+- **Limits beyond the brief** come from the platforms' docs (20 Shopee values per tier; Lazada's tier limits). A third-party claim of a 7× rule on Lazada is not applied ([ADR 0008](docs/adr/0008-listing-grouping.md)).
+
+**Orders and the provider**
+
+- **Webhook signature arrays:** the spec does not say how arrays are flattened; we use index paths (`data.data.0.iccid`). If wrong, profile and order status events fail loudly, and the fix is one function ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
+- **Push and poll:** Shopee and Lazada pushes are the main path, a 10-minute poll the backstop for lost order pushes. Returns are push only, with an admin sync ([ADR 0012](docs/adr/0012-order-intake.md), [0015](docs/adr/0015-refunds.md)).
+- eSIMs are bought only once an order is paid. A provider failure is not retried automatically, since "no card" and "low balance" need a person ([ADR 0013](docs/adr/0013-provider-webhooks-and-delivery.md)).
+- **Delivery is a stub** (a log line per channel); only Lazada has a digital-goods call. Shopee has no virtual-goods API and may never release escrow without one ([ADR 0010](docs/adr/0010-channel-adapters.md)).
+- **Payment is out of scope:** a website order is paid on arrival, with no gateway fee.
+
+**Refunds and money**
+
+- Shopee returns name only the model and a quantity, so the least-used eSIMs are refunded first; Lazada names each unit ([ADR 0015](docs/adr/0015-refunds.md)).
+- **FX:** each order keeps the USD→MYR rate configured when it was placed; each USD entry is rounded half-up to 2 decimals before summing ([ADR 0016](docs/adr/0016-profit-per-order.md)). Default price = `netPriceUsd × 1.5 × 4.00`, configurable.
+- Marketplace buyer refunds are already netted in Shopee's escrow and Lazada's finance figures, so they are shown, not subtracted again.
+- A marketplace figure is an estimate until the platform settles. A unit that failed and was never retried or refunded keeps its income, so profit is overstated until an admin acts.
+- **Report:** destination is the provider's country group, the day is Malaysian, and order-level money is split across items by sale value. That includes website buyer refunds, so in an order mixing destinations a refund is spread across all of them, not only the refunded one ([ADR 0017](docs/adr/0017-profit-report.md)).
+
+## 7. Next steps
+
+1. **Confirm against real systems:** the provider's array signature rule, Lazada's payload shapes and SellerSku rules (our codes contain `/`), and both settlement feeds ([ADR 0010](docs/adr/0010-channel-adapters.md)).
+2. **Real delivery** by email and Shopee chat or virtual goods, a redeliver action, and a sweeper for eSIMs whose job was lost.
+3. **Refunds:** call the provider's `order/terminate` for refunded eSIMs in use, and poll returns so a lost push is not a lost refund ([ADR 0015](docs/adr/0015-refunds.md)).
+4. **Security:** authentication and rate limits on the website routes, real admin users instead of one API key, marketplace tokens encrypted at rest.
+5. **Back-office UI** (`apps/admin`): listings, prices, refunds and profit.
+6. **Scale:** report totals in SQL or daily rollups, paging for the long admin lists, spreading settlement sync across jobs. These and smaller limits are marked `shortcut:` in the code.
+
+## How each flow works
+
+### Provider
+
+Inject `PROVIDER_CLIENT` for `createOrder` (returns the provider `orderNo`) and `findOrders`. `PROVIDER_MODE=http` calls `PROVIDER_BASE_URL`, caching the token and replacing it on expiry or code `2003`/`2004`; `PROVIDER_MODE=stub` (the default in `.env.example`, since the provider has no sandbox) is an in-memory provider that also builds signed order-created webhooks. Failures are a `ProviderError` whose `retryable` says whether to retry with the same idempotency key. `verifyWebhook(body, PROVIDER_WEBHOOK_SECRET)` checks a webhook's signature; arrays are signed with index paths ([ADR 0009](docs/adr/0009-webhook-signature-array-rule.md)).
+
+### Channels
+
+Shopee and Lazada sit behind four interfaces in `apps/api/src/channels/channel-adapters.ts` (`ListingPublisher`, `OrderFeed`, `SettlementFeed`, `ReturnFeed`), looked up per channel through `CHANNEL_REGISTRY`; the website has no entry, so there is nothing to push or fetch for it ([ADR 0010](docs/adr/0010-channel-adapters.md)). `CHANNEL_MODE=stub` (the default) serves an in-memory `StubChannel` per channel with canned orders, settlements, returns and signed pushes for tests. `CHANNEL_MODE=http` serves the real Shopee client (`apps/api/src/channels/shopee/`, needs `SHOPEE_BASE_URL`, `SHOPEE_SHOP_ID` and `SHOPEE_PUSH_CALLBACK_URL`), and the real Lazada client (below). With no live shop, the Shopee client is tested only against a local HTTP server: it refuses listings over Shopee's limits before calling the API, and its errors say whether a retry can help (`ShopeeError.retryable`). Platform clients get a shop's access token from `withShopToken`, which refreshes it under a row lock so a single-use refresh token is never spent twice. Listing fields we do not model come from `LISTING_DEFAULTS` (placeholders).
+
+**Lazada** (`apps/api/src/channels/lazada/`, used when `CHANNEL_MODE=http`): calls `api.lazada.com.my` signed per Lazada's documented scheme for the seller in `LAZADA_SELLER_ID`. `pnpm build && pnpm --filter api lazada:authorize <code>` exchanges a seller's authorization code, saves its tokens and prints the seller id for `LAZADA_SELLER_ID` (run it before switching to `CHANNEL_MODE=http`, which needs that id to start); after that `withShopToken` refreshes them, and a warning is logged when the refresh token may end within a week of the next refresh, since refreshing never extends it and the seller must authorize again. Listings over Lazada's limits (2 tiers, 50 values per tier, 60 variations, 15/20-character names and values, no `"^~<>|`) are refused before any call. Orders arrive one item per unit and are grouped into quantities; `markDelivered` uses Lazada's digital-goods delivery. `listUpdatedOrders(since, until)` returns the ids of orders updated in a window through `/orders/get`, splitting the window when it holds more than the 5,100 orders the offset limit reaches, for the poll job of ADR 0012. Finance transactions map to settlement entries by `fee_type` (ADR 0010), and reverse-order amounts, which Lazada sends in cents, are converted to MYR. A `LazadaError` says whether a failure is `retryable` (rate limits, 5xx, timeouts, garbled replies, Lazada-side `ISP` errors) or permanent. Everything is tested against a local HTTP server; no live shop has been called, and these are unconfirmed: the JSON `payload` for SKU removal and price updates (Lazada's examples are XML), and adding variations to a live item through `/product/update` with `AssociatedSku` (DOC 120259) while the API page also lists "skuId is a mandatory field" (error 4216).
+
+### Pricing
 
 A variation sells at its override price, or else at `netPriceUsd × markup × USD→MYR rate`, rounded to 2 decimal places half-up in decimal arithmetic and never stored ([ADR 0011](docs/adr/0011-price-changes.md)). `PricingService.priceFor(variationId)` and `pricesForListing(listingId)` in `apps/api/src/pricing/` return `{ priceMyr, source }`.
 
@@ -191,11 +420,11 @@ A variation sells at its override price, or else at `netPriceUsd × markup × US
 
 Decimals are sent as strings. A price change that would take a Shopee listing past 7× is refused (422) with the range that would pass; a listing already past it accepts changes that narrow the gap, so it can be repaired. A markup, rate or catalogue cost change is always saved, and a Shopee listing it pushes past 7× gets a `flaggedReason`. A change that moves a price queues one `listing-prices-changed` outbox message per affected Shopee or Lazada listing, unless one is already pending; saving what is already there queues nothing.
 
-## Async work
+### Async work
 
 Work outside a request goes through a transactional outbox and then BullMQ ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). Code writes an `OutboxMessage` in the transaction that causes the work (`writeOutbox` in `apps/api/src/queue/outbox.ts`); every second the relay claims `PENDING` rows with `FOR UPDATE SKIP LOCKED`, adds each to its queue under job id `outbox-<row id>` and marks it `SENT`. A type with no entry in `OUTBOX_ROUTES` stays `PENDING`. A marketplace fetch is tried 5 times (the poll is the backstop); an eSIM purchase is retried with exponential backoff capped at 10 minutes, for about a week, always with the same idempotency key. A listing publish or price push is tried 8 times, from 30 s apart and doubling.
 
-## Publishing and price pushes
+### Publishing and price pushes
 
 ([ADR 0014](docs/adr/0014-publishing-and-price-pushes.md)) Shopee and Lazada each have one queue worked one job at a time, so two jobs for a listing never overlap. The website publishes nothing.
 
@@ -213,7 +442,7 @@ Work outside a request goes through a transactional outbox and then BullMQ ([ADR
 
 With `CHANNEL_MODE=stub` the published items live in the app's memory: after a restart, a price push for one of them fails.
 
-## Orders
+### Orders
 
 ([ADR 0012](docs/adr/0012-order-intake.md)) An order is stored once per (channel, external order id), and the first time it is seen paid, one eSIM per unit is created with its outbox message in the same transaction. A worker then saves a `ProviderPurchase` with a UUID v4 idempotency key and only then calls the provider. A permanent provider error fails the purchase and the eSIM.
 
@@ -231,7 +460,7 @@ Every 10 minutes a poll also fetches the orders each marketplace updated in the 
 
 `POST /orders` has no authentication or rate limit, because payment is out of scope: add both before it is reachable without a payment step in front.
 
-## Provider webhooks and delivery
+### Provider webhooks and delivery
 
 ([ADR 0013](docs/adr/0013-provider-webhooks-and-delivery.md)) A webhook is applied inside the request, in one transaction: the `InboundEvent`, the eSIM and its purchase, and the delivery outbox message. A repeat hits the unique dedupe key and changes nothing. A signed event of an unknown type or shape, or for something we do not know, is acknowledged and kept on its `InboundEvent` with `error` set.
 
@@ -239,7 +468,7 @@ An order-created event issues or fails one eSIM; a failure is never retried auto
 
 A worker then delivers each issued eSIM, at least once: it sends (a log line on every channel, as no mail or chat API exists), tells Lazada the unit was delivered, then marks it `DELIVERED`. Delivery is retried for about 40 minutes; a channel refusal a retry cannot fix stops at once, and the eSIM stays `ISSUED`.
 
-## Refunds
+### Refunds
 
 ([ADR 0015](docs/adr/0015-refunds.md)) A refund covers one or more eSIMs of one order. It keeps what the **buyer** got back (`buyerRefundMyr`) apart from what the **provider** credited us (`providerCreditUsd`, per eSIM). It is `REQUESTED`, `APPROVED` or `REJECTED`:
 
@@ -275,7 +504,7 @@ A website approval writes a `BUYER_REFUND` settlement entry, and each credit wri
 - The website refund request has no rate limit, like `POST /orders`.
 - If a fetch of a return is overtaken by a later one, a rejected return can show `REQUESTED` until the next push or sync.
 
-## Profit
+### Profit
 
 ([ADR 0016](docs/adr/0016-profit-per-order.md)) Profit per order is the sum of its settlement entries, in MYR:
 
@@ -320,33 +549,17 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 - The backfills give orders from before this feature their eSIM costs and an order-total income. A marketplace one stays an estimate if it is over 90 days old, until an admin syncs it.
 - Orders over 90 days old stop syncing; use the admin sync. A Lazada order over 179 days old cannot be fetched at all, as the adapter would get only part of its transactions, so it keeps what it has. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
 
-## Schema
+### Report
 
-[`apps/api/prisma/schema.prisma`](apps/api/prisma/schema.prisma), in the terms of [CONTEXT.md](CONTEXT.md). Every rule below that says "unique" or "at most" is a database constraint, not an application check, and `test/schema-constraints.e2e-spec.ts` proves the key ones against Postgres.
+([ADR 0017](docs/adr/0017-profit-report.md)) **Profit by day × channel × destination, with refund rate.** Why this one: it is built from the settlement ledger, so it answers what the business earns after refunds and provider credit, which best-seller or refund-rate lists alone would not.
 
-```mermaid
-erDiagram
-  ProviderProduct ||--o{ Variation : "sold as (once per channel)"
-  Listing ||--|{ Variation : groups
-  Variation ||--o{ OrderItem : "bought as"
-  Order ||--|{ OrderItem : contains
-  OrderItem ||--|{ Esim : "one per unit"
-  Esim ||--o{ ProviderPurchase : "at most one live"
-  Order ||--o{ Refund : has
-  Refund ||--|{ RefundItem : covers
-  Esim ||--o{ RefundItem : "refunded at most once"
-  Order ||--o{ SettlementEntry : "money in and out"
-  Esim |o--o{ SettlementEntry : "optionally for"
+```bash
+pnpm report:profit --from 2026-01-01 --to 2026-01-31 --channel SHOPEE
 ```
 
-Standalone: `PricingConfig` (one row), `InboundEvent`, `OutboxMessage`, `ChannelCredential`.
+`GET /admin/reports/profit?from&to&channel` (admin key) returns the same rows; all three filters are optional, and `from` and `to` are Malaysian days, both included.
 
-- **Catalogue and listings.** A `ProviderProduct` is one provider catalogue item (`productCode` unique) with its current `netPriceUsd` and an `ACTIVE`/`DISCONTINUED` status. A `Listing` belongs to one channel and names up to two tiers; each `Variation` picks one tier value per tier (unique per listing) and maps to one provider product. A variation stores its listing's channel, so that (channel, provider product) can be unique, and a composite foreign key keeps that channel equal to the listing's ([ADR 0001](docs/adr/0001-listing-belongs-to-one-channel.md)). `flaggedReason` marks a listing a cost change pushed past its channel's limits ([ADR 0008](docs/adr/0008-listing-grouping.md)).
-- **Prices.** Only `overridePriceMyr` is stored. The default price is worked out from `netPriceUsd x markup x fxRateUsdMyr`, which live in the one-row `PricingConfig` (1.5 and 4.00, inserted by the migration). Orders copy `unitPriceMyr` and `fxRateUsdMyr`, so later changes never rewrite them ([ADR 0006](docs/adr/0006-schema-shape.md)).
-- **Orders.** An `Order` is unique on (channel, external order id), so the same order arriving twice fails. It stores the channel's raw status but no status of its own: that is derived from its eSIMs and refunds.
-- **eSIMs and provider purchases.** Each unit of an order item is an `Esim` with our own state (`PENDING` to `DELIVERED`, `FAILED` or `REFUNDED`), kept apart from the provider's order and profile statuses. Each request to the provider is a `ProviderPurchase` with a unique idempotency key, `orderNo` and `channelOrderNo`. A partial unique index allows only one purchase per eSIM that is not `FAILED`, so a retry after a failure gets a new row and key ([ADR 0002](docs/adr/0002-provider-purchase-separate-from-esim.md)).
-- **Refunds.** A `Refund` (unique on channel + external refund id) holds the buyer refund for one order. Each `RefundItem` covers one eSIM and its provider credit (null until an admin records it, zero allowed). The refund's status is copied onto its items by a cascading foreign key, so a partial unique index on items that are not `REJECTED` stops an eSIM being refunded twice, while a rejected request can still be made again.
-- **Money.** Money columns are `Decimal(12,2)` with the currency in the name. `SettlementEntry` is the ledger profit is summed from ([ADR 0004](docs/adr/0004-profit-from-settlement-ledger.md)). Its `amount` is signed (money in `>= 0`, money out `<= 0`, enforced by a CHECK on its `kind`) and its `currency` column says which (USD for eSIM costs and provider credits, MYR for the rest, also a CHECK), so profit is the sum with USD entries converted at the order's rate. Partial unique indexes allow only one `ESIM_COST` and one `PROVIDER_CREDIT` entry per eSIM, so a retried job cannot count a cost twice, nor a repeated recording a credit.
-- **Plumbing.** `InboundEvent` is unique on (source, dedupe key), so a repeated webhook fails its insert ([ADR 0007](docs/adr/0007-inbound-event-dedupe.md)). `OutboxMessage` holds async work written in the same transaction as its cause ([ADR 0003](docs/adr/0003-outbox-then-queue.md)). `ChannelCredential` keeps each marketplace shop's rotating tokens.
-
-CHECK constraints (quantities, signs, currencies, at most two tiers, one data allowance per product, the single pricing row) are written by hand at the end of the migration, since Prisma cannot express them.
+- **Row:** day the order was placed (Malaysia time), channel, destination (`countryGroup`, so a regional plan is one destination).
+- **Money:** `income`, `fees`, `buyer refunds`, `eSIM cost`, `provider credit` and `profit` in MYR, from the same per-order figures as [Profit](#profit). Order-level money is split across items by `unitPriceMyr × quantity`, the rounding remainder to the largest; each eSIM's cost and credit go to its own destination.
+- **Refund rate:** refunded eSIMs that were bought ÷ eSIMs bought.
+- **Not final:** how many of the row's orders are not `isFinal`, as [Profit](#profit) defines it. Estimates are included. Two limits come with that definition: an order whose eSIMs are still being bought (or failed and not yet retried) can count as final although its cost is not in yet, and a cancelled order that never bought anything stays not final.
