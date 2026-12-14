@@ -6,6 +6,8 @@ import { LISTING_PRICES_CHANGED } from '../pricing/outbox-types.js';
 export const ORDERS_QUEUE = 'orders';
 export const PURCHASES_QUEUE = 'purchases';
 export const DELIVERIES_QUEUE = 'deliveries';
+/** The repeating settlement sync; nothing reaches it through the outbox. */
+export const SETTLEMENTS_QUEUE = 'settlements';
 /** One queue per marketplace, worked one job at a time, so two jobs for a listing never overlap (ADR 0014). */
 export const LISTING_QUEUES: Record<MarketplaceChannel, string> = { SHOPEE: 'listings-shopee', LAZADA: 'listings-lazada' };
 export const PUBLISH_LISTING = 'publish-listing';

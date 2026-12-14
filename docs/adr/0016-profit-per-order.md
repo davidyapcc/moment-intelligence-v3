@@ -5,7 +5,7 @@ Profit per order is the sum of its settlement entries (ADR 0004). This decides w
 **Channel income.**
 
 - Website: when order intake creates the order, the same transaction writes `CHANNEL_INCOME` = the order total (source `WEBSITE_PAYMENT`, final, "Website payment"). Payment is out of scope, so there is no gateway fee. The README states this.
-- Shopee and Lazada: intake writes one estimate, `CHANNEL_INCOME` = the order total (the channel's source, not final, "Order total (estimate)"). A settlement sync later replaces all of the order's entries from that source (income, fees and buyer refunds) in one transaction, with what the adapter returns (ADR 0010). When the adapter has nothing yet, the estimate stays. Once every entry is final, the order is not synced again.
+- Shopee and Lazada: intake writes one estimate, `CHANNEL_INCOME` = the order total (the channel's source, not final, "Order total (estimate)"). The income is written in the transaction that creates the eSIMs, so an order not yet paid counts nothing, and an order with no entries is not final. A settlement sync later replaces all of the order's entries from that source (income, fees and buyer refunds) in one transaction, with what the adapter returns (ADR 0010). When the adapter has nothing yet, the estimate stays. When the marketplace reports the order cancelled, the entries from that source that are not final are removed, as that money will not come; final ones stay, and a later sync records whatever the adapter still reports. Once every entry is final, the order is not synced again.
 
 **When settlements are fetched.** A repeating BullMQ job runs every 6 hours. It takes marketplace orders placed in the last 90 days that still have an entry that isn't final (Lazada's finance API looks back less than 180 days), and skips Shopee orders that are not `COMPLETED`, since Shopee has no escrow before that. `POST /admin/orders/:id/settlement/sync` runs it for one order.
 
@@ -16,7 +16,7 @@ Profit per order is the sum of its settlement entries (ADR 0004). This decides w
 **Reading profit.** Both endpoints are behind the admin guard.
 
 - `GET /admin/orders/:id/profit` returns every entry as `{kind, label, source, currency, amount, amountMyr, isFinal}`, the refund information lines, totals per kind in MYR, and `profitMyr`. `isFinal` is true when every entry is final and no approved refund item for a bought eSIM still waits for its provider credit.
-- `GET /admin/orders/profit?from&to&channel` lists the same per order, paginated, for the report and the admin UI.
+- `GET /admin/orders/profit?from&to&channel` lists the same per order, paginated, for the report and the admin UI; `from` and `to` are days in Malaysia time (ADR 0017), both included.
 
 USD entries are converted at the order's `fxRateUsdMyr`, rounded half-up to 2 decimal places per entry, then summed (the rounding of ADR 0011).
 

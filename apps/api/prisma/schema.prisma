@@ -343,6 +343,8 @@ model SettlementEntry {
   /// USD for ESIM_COST and PROVIDER_CREDIT, MYR for the rest (CHECK in the migrations).
   currency  Currency
   source    SettlementSource
+  /// What the figure is, e.g. "Commission fee": the adapter's own name for marketplace entries (ADR 0016).
+  label     String?
   /// False while the figure is an estimate the channel or provider may still settle differently.
   isFinal   Boolean          @default(false)
   createdAt DateTime         @default(now()) @db.Timestamptz(3)

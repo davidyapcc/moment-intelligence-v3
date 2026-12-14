@@ -187,8 +187,12 @@ function refundsOf(channel: Channel, externalOrderId: string) {
 const refundedEsims = async (channel: Channel, externalOrderId: string) =>
   (await refundsOf(channel, externalOrderId)).flatMap((refund) => refund.items.map((item) => item.esimId));
 
+/** The entries refunds write; income and cost are profit's (profit.e2e-spec.ts). */
 async function entriesOf(channel: Channel, externalOrderId: string) {
-  const entries = await prisma.settlementEntry.findMany({ where: { order: { channel, externalOrderId } }, orderBy: { id: 'asc' } });
+  const entries = await prisma.settlementEntry.findMany({
+    where: { order: { channel, externalOrderId }, kind: { in: ['BUYER_REFUND', 'PROVIDER_CREDIT'] } },
+    orderBy: { id: 'asc' },
+  });
   return entries.map(({ kind, amount, currency, source, isFinal, esimId }) => ({ kind, amount: amount.toFixed(2), currency, source, isFinal, esimId }));
 }
 

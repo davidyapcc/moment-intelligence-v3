@@ -275,6 +275,51 @@ A website approval writes a `BUYER_REFUND` settlement entry, and each credit wri
 - The website refund request has no rate limit, like `POST /orders`.
 - If a fetch of a return is overtaken by a later one, a rejected return can show `REQUESTED` until the next push or sync.
 
+## Profit
+
+([ADR 0016](docs/adr/0016-profit-per-order.md)) Profit per order is the sum of its settlement entries, in MYR:
+
+**profit = channel net income (income − fees) − eSIM costs + provider credits − buyer refunds the channel has not already netted**
+
+Each entry says what it is (`label`), where it came from (`source`), its currency and whether it is final.
+
+| Number | Where it comes from (`source`) | Currency | Written |
+|---|---|---|---|
+| Channel income, website | The order total (`WEBSITE_PAYMENT`). No gateway fee is taken off: payment is out of scope. | MYR | When the order is stored; final. |
+| Channel income and fees, Shopee | Escrow detail (`SHOPEE_ESCROW`): what Shopee pays (`escrow_amount`), with commission, service and transaction fees shown on their own lines. | MYR | An estimate (the order total) when the order is paid; replaced by the sync. Final once Shopee releases the payout. |
+| Channel income, fees and buyer refunds, Lazada | Finance transactions (`LAZADA_FINANCE`), one entry each. | MYR | Same estimate, replaced by the sync. Final once paid. |
+| eSIM cost | The provider product's `netPrice` when the order was paid, kept on the eSIM (`PROVIDER_NET_PRICE`). | USD | When the provider issues the eSIM, even after a refund; final. |
+| Buyer refund, website | What the admin approved (`WEBSITE_PAYMENT`). | MYR | At approval; final. |
+| Provider credit | What an admin recorded from the provider (`ADMIN`). | USD | When recorded; final. |
+
+**FX.** USD entries are converted at the USD→MYR rate configured when the order was placed (`Order.fxRateUsdMyr`, returned as `fxRateUsdMyr`), so later rate changes never rewrite an order. Each entry is rounded half-up to 2 decimals, then the entries are summed.
+
+**Marketplace refunds** are already inside Shopee's escrow and Lazada's transactions, so they are not subtracted again: each approved one is listed in `infoLines` with the buyer's amount.
+
+**Cancellations.** When a marketplace reports an order cancelled, its figures that are not final are removed, so only costs, credits and final figures are left.
+
+**Settlement sync.** A job every 6 hours fetches marketplace orders placed in the last 90 days that still have a figure that isn't final (Shopee only once `COMPLETED`) and replaces that channel's entries with what it returns. An empty answer keeps what is there. Once all are final, the order is not fetched again.
+
+| Admin route | What it does |
+|---|---|
+| `GET /admin/orders/:id/profit` | Every entry, the refund information lines, totals per kind, `profitMyr` and `isFinal`. |
+| `GET /admin/orders/profit?from&to&channel&page&limit` | The same per order, newest first. `from` and `to` are days in Malaysia, both included; 50 a page, 100 at most. |
+| `POST /admin/orders/:id/settlement/sync` | Fetches one order now and returns its profit, with `result`: `UPDATED`, `NOTHING_YET`, `ALREADY_FINAL` or `NOT_COMPLETED`. 409 for a website order, 502 if the platform fails. |
+
+`isFinal` is true when the order has entries, all of them final, and no refunded eSIM that was bought still waits for its credit. An eSIM never bought costs nothing and awaits none.
+
+The three refund cases show up as amounts: before activation the buyer refund equals the price and the credit usually the cost; after use both are smaller, and a credit of 0 leaves the cost as a loss; a partial refund does either for some eSIMs only.
+
+**Accepted gaps.**
+
+- A marketplace figure is an estimate until the platform settles, which can take days or weeks.
+- A refund that reaches the platform after an order's figures are final is listed in `infoLines` but not in the entries.
+- A unit that failed and was neither retried nor refunded keeps its income with no cost.
+- `isFinal` can be true while eSIMs are still being bought: their cost is not an entry until they are issued.
+- A double purchase counts one cost only; the eSIM is flagged for the provider.
+- The backfill adds costs for eSIMs issued before this existed, not income for orders stored before it, which therefore read as losses.
+- Orders over 90 days old stop syncing; use the admin sync. So does anything the platform books on a cancelled order after its estimate is removed.
+
 ## Schema
 
 [`apps/api/prisma/schema.prisma`](apps/api/prisma/schema.prisma), in the terms of [CONTEXT.md](CONTEXT.md). Every rule below that says "unique" or "at most" is a database constraint, not an application check, and `test/schema-constraints.e2e-spec.ts` proves the key ones against Postgres.

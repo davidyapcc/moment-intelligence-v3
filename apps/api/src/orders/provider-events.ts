@@ -126,6 +126,23 @@ export class ProviderEvents {
       data: { ...bought, orderNo, ...(!isSuperseded && { status: 'ISSUED', errorCode: null, errorMessage: null }) },
     });
 
+    // Spent even if nothing is delivered. One cost per eSIM (unique index), so a second purchase's is skipped.
+    await tx.settlementEntry.createMany({
+      data: [
+        {
+          orderId: esim.orderItem.orderId,
+          esimId: esim.id,
+          kind: 'ESIM_COST',
+          amount: esim.costUsd.negated(),
+          currency: 'USD',
+          source: 'PROVIDER_NET_PRICE',
+          label: 'Provider net price',
+          isFinal: true,
+        },
+      ],
+      skipDuplicates: true,
+    });
+
     if (isSuperseded) return this.flag(tx, esim.id, 'Bought twice after a retry: we may own two eSIMs');
     if (esim.status === 'REFUNDED') {
       await tx.esim.update({ where: { id: esim.id }, data: bought });
