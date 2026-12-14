@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Prisma, type PrismaClient } from '../generated/prisma/client.js';
 import type { Channel } from '../generated/prisma/enums.js';
+import { WEBSITE_ON_SALE } from '../listings/website-on-sale.js';
 import { loadRates, WITH_PRICE_INPUTS } from '../pricing/price-changes.js';
 import { defaultPriceMyr, priceOf } from '../pricing/price.js';
 
@@ -35,12 +36,11 @@ export async function listingSummaries(db: PrismaClient, channel?: Channel) {
 
 /** Public, so only what a buyer may see: no costs, overrides, flags or publish state. */
 export async function websiteListings(db: PrismaClient) {
-  const onSale = { providerProduct: { status: 'ACTIVE' } } satisfies Prisma.VariationWhereInput;
   const [listings, rates] = await Promise.all([
     db.listing.findMany({
-      where: { channel: 'WEBSITE', variations: { some: onSale } },
+      where: { channel: 'WEBSITE', variations: { some: WEBSITE_ON_SALE } },
       orderBy: { id: 'asc' },
-      include: { variations: { ...WITH_PRICE_INPUTS.variations, where: onSale } },
+      include: { variations: { ...WITH_PRICE_INPUTS.variations, where: WEBSITE_ON_SALE } },
     }),
     loadRates(db),
   ]);
