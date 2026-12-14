@@ -12,6 +12,7 @@ import {
   UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
+import { providerCreditSchema, refundApprovalSchema } from 'contracts';
 import { z } from 'zod';
 import { AdminApiKeyGuard } from '../auth/admin-api-key.guard.js';
 import { MARKETPLACE_CHANNELS } from '../channels/channel-adapters.js';
@@ -22,10 +23,6 @@ import { Refunds } from './refunds.js';
 import { ReturnMismatchError } from './return-picks.js';
 
 const idSchema = z.coerce.number().pipe(z.int32().positive());
-// Money arrives as a string, as entered, and must fit Decimal(12,2).
-const moneySchema = z.string().regex(/^\d{1,10}(\.\d{1,2})?$/, 'a decimal string of 0 or more with at most 2 decimal places');
-const approveSchema = z.strictObject({ buyerRefundMyr: moneySchema.optional() });
-const creditSchema = z.strictObject({ creditUsd: moneySchema });
 const listSchema = z.object({ status: z.enum(RefundStatus).optional(), awaitingCredit: z.enum(['true', 'false']).optional() });
 const syncSchema = z.strictObject({ channel: z.enum(MARKETPLACE_CHANNELS), externalRefundId: z.string().min(1).max(100) });
 
@@ -46,7 +43,7 @@ export class AdminRefundsController {
   @Post('refunds/:id/approve')
   @HttpCode(200)
   approve(@Param('id') id: string, @Body() body: unknown) {
-    return this.refunds.approve(parseRequest(idSchema, id), parseRequest(approveSchema, body ?? {}).buyerRefundMyr);
+    return this.refunds.approve(parseRequest(idSchema, id), parseRequest(refundApprovalSchema, body ?? {}).buyerRefundMyr);
   }
 
   @Post('refunds/:id/reject')
@@ -71,6 +68,6 @@ export class AdminRefundsController {
 
   @Put('refund-items/:id/provider-credit')
   recordCredit(@Param('id') id: string, @Body() body: unknown) {
-    return this.refunds.recordCredit(parseRequest(idSchema, id), parseRequest(creditSchema, body).creditUsd);
+    return this.refunds.recordCredit(parseRequest(idSchema, id), parseRequest(providerCreditSchema, body).creditUsd);
   }
 }

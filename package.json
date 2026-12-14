@@ -8,14 +8,16 @@
   "scripts": {
     "db:up": "docker compose up -d --wait",
     "db:migrate": "pnpm --filter api db:migrate",
-    "db:seed": "pnpm build && pnpm --filter api db:seed",
-    "listings:print": "pnpm build && pnpm --filter api listings:print",
-    "listings:generate": "pnpm build && pnpm --filter api listings:generate",
-    "listings:publish": "pnpm build && pnpm --filter api listings:publish",
-    "report:profit": "pnpm build && pnpm --filter api report:profit",
-    "demo": "pnpm build && pnpm --filter api demo",
-    "dev": "pnpm --filter api start:dev",
-    "build": "pnpm --filter api build",
-    "test": "pnpm --filter api test"
+    "db:seed": "pnpm --filter 'api...' build && pnpm --filter api db:seed",
+    "listings:print": "pnpm --filter 'api...' build && pnpm --filter api listings:print",
+    "listings:generate": "pnpm --filter 'api...' build && pnpm --filter api listings:generate",
+    "listings:publish": "pnpm --filter 'api...' build && pnpm --filter api listings:publish",
+    "report:profit": "pnpm --filter 'api...' build && pnpm --filter api report:profit",
+    "demo": "pnpm --filter 'api...' build && pnpm --filter api demo",
+    "dev": "pnpm --filter contracts build && pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "test": "pnpm --filter contracts build && pnpm --filter api test",
+    "typecheck": "pnpm --filter contracts build && pnpm -r typecheck",
+    "test:e2e": "pnpm build && pnpm --filter admin test:e2e"
   }
 }
