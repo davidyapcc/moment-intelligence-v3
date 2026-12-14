@@ -360,7 +360,7 @@ pnpm test
 pnpm typecheck
 ```
 
-The admin app has one Playwright smoke test: approve a refund, then record its provider credit. It builds everything, starts the API with stubs on the test database (which it wipes) and the admin, on ports 3100 and 3101. Install the browser once:
+The admin app has one Playwright smoke test (approve a refund, then record its provider credit) and a check that it refuses a foreign host name. The command builds everything, starts the API with stubs on the test database (which it wipes) and the admin, on ports 3100 and 3101. Install the browser once:
 
 ```bash
 pnpm --filter admin exec playwright install chromium
@@ -387,7 +387,7 @@ Vitest runs two projects:
 | Profit per order, settlement sync, FX rounding, the report's split, day boundary and refund rate | `test/profit`, `test/profit-report`, `src/profit` |
 | Provider client, signatures, Shopee and Lazada clients against a local HTTP server | `src/provider`, `src/channels` |
 | The admin's read routes | `test/admin-reads` |
-| Refund approval and provider credit through the admin UI | `apps/admin/e2e` |
+| Refund approval and provider credit through the admin UI; the host name check | `apps/admin/e2e` |
 
 Not covered: no live provider or shop has been called, and `pnpm demo` is a walkthrough, not part of `pnpm test`.
 
@@ -444,6 +444,9 @@ A variation sells at its override price, or else at `netPriceUsd × markup × US
 | `PUT /admin/variations/:id/override` | `{ "priceMyr": "19.90" }` | Sets the price of that variation, on its channel only |
 | `DELETE /admin/variations/:id/override` | | Back to the default price |
 | `PUT /admin/pricing-config` | `{ "markup": "1.5", "fxRateUsdMyr": "4" }` | Changes every default price; lists the listings it flagged |
+| `GET /admin/pricing-config` | | The current markup and rate |
+| `GET /admin/listings?channel=` | | Each listing with its tiers, variation count, price range, highest ÷ lowest, publish status and flag; `channel` is `WEBSITE`, `SHOPEE`, `LAZADA` or left out for all |
+| `GET /admin/listings/:id/variations` | | Each variation's default, override and selling price, with its push status |
 
 Decimals are sent as strings. A price change that would take a Shopee listing past 7× is refused (422) with the range that would pass; a listing already past it accepts changes that narrow the gap, so it can be repaired. A markup, rate or catalogue cost change is always saved, and a Shopee listing it pushes past 7× gets a `flaggedReason`. A change that moves a price queues one `listing-prices-changed` outbox message per affected Shopee or Lazada listing, unless one is already pending; saving what is already there queues nothing.
 
@@ -479,6 +482,8 @@ With `CHANNEL_MODE=stub` the published items live in the app's memory: after a r
 | `POST /webhooks/shopee`, `POST /webhooks/lazada` | Marketplace push: checks the signature (401), stores it once and queues the fetch. |
 | `POST /admin/esims/:id/retry` | Buys again, with a new key, for an eSIM whose purchase failed (admin key; 202, or 409 if it did not fail). |
 | `GET /admin/esims?status=FAILED` | eSIMs in one status (500 at most, flagged then newest), with the provider's error and any `flaggedReason` (admin key). |
+| `GET /admin/orders?channel&from&to&page&limit` | Orders, newest first, with their eSIM states; `from` and `to` are days in Malaysia, both included; 50 a page, 100 at most (admin key). |
+| `GET /admin/orders/:id` | One order's items and eSIMs with their latest purchase, without the LPA string (admin key). |
 | `POST /webhooks/provider` | The provider's webhooks: checks the signature (401), else always `{"code":"0000","msg":"success"}`. |
 | `GET /orders/:orderNo/esims?email=` | A website buyer's eSIMs with their LPA string once issued; refunded ones are hidden. 404 for a wrong email. |
 | `POST /orders/:orderNo/refunds` | A website buyer asks to refund some of their eSIMs (see [Refunds](#refunds)). |
