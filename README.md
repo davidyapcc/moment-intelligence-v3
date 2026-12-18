@@ -597,7 +597,6 @@ The three refund cases show up as amounts: before activation the buyer refund eq
 - A unit that failed and was neither retried nor refunded keeps its income with no cost.
 - A marketplace order can be `isFinal` once the platform's figures are, while an eSIM is still being bought or has failed.
 - A refunded eSIM whose create call got no answer is not waited for, so its order can count as final until the webhook adds the cost. A webhook that never arrives for an accepted purchase leaves its order not final.
-- Before the first settlement sync, a marketplace refund's information line says it is included in the platform's figures although only the estimate exists, which takes no refund off.
 - A double purchase counts one cost only; the eSIM is flagged for the provider.
 - The backfills give orders from before this feature their eSIM costs and an order-total income. A marketplace one stays an estimate if it is over 90 days old, until an admin syncs it.
 - Orders over 90 days old stop syncing; use the admin sync. A Lazada order over 179 days old cannot be fetched at all, as the adapter would get only part of its transactions, so it keeps what it has. So does anything the platform books on a cancelled order after its estimate is removed, unless it comes with a return.
